@@ -11,6 +11,7 @@ from langchain_core.prompts import ChatPromptTemplate
 from my_rag.core.chunk_catalog import (
     ChunkCatalog,
     build_chunk_catalog,
+    content_hash,
 )
 from my_rag.core.draft_critic import DraftCriticLoop
 from my_rag.core.document_graph import (
@@ -116,6 +117,8 @@ class RAGResponse:
     revision_rounds: int = 0
     critic_accepted: bool = True
     critic_fallback: bool = False
+    retrieval_retry_used: bool = False
+    retrieval_retry_query: str | None = None
 
 
 def format_documents(documents: list[Document]) -> str:
@@ -160,6 +163,7 @@ class RAGChain:
         critic_max_rounds: int = 1,
         critic_trigger: str = "always",
         critic_selector: bool = False,
+        use_retrieval_retry: bool = False,
         embeddings: Any | None = None,
         catalog: ChunkCatalog | None = None,
         document_graph: DocumentGraph | None = None,
@@ -196,6 +200,7 @@ class RAGChain:
         self.graph_query_expansion = graph_query_expansion
         self.graph_retriever = graph_retriever
         self.use_critic = use_critic
+        self.use_retrieval_retry = use_retrieval_retry
         self.critic = (
             DraftCriticLoop(
                 llm,
@@ -465,6 +470,9 @@ class RAGChain:
         revision_rounds = 0
         critic_accepted = True
         critic_fallback = False
+        retrieval_retry_used = False
+        retrieval_retry_query = None
+        loop_result = None
         if self.critic is not None:
             loop_result = self.critic.run(
                 question=question,
@@ -482,6 +490,80 @@ class RAGChain:
             revision_rounds = loop_result.revision_rounds
             critic_accepted = loop_result.critic_accepted
             critic_fallback = loop_result.fallback_to_draft
+
+        if (
+            self.use_retrieval_retry
+            and self.critic is not None
+            and loop_result is not None
+            and loop_result.critique is not None
+            and (
+                loop_result.critique.missing_evidence
+                or loop_result.critique.unsupported_claims
+            )
+        ):
+            terms = [
+                *loop_result.critique.missing_evidence[:2],
+                *loop_result.critique.unsupported_claims[:1],
+            ]
+            retrieval_retry_query = (
+                question + " " + " ".join(terms)
+            ).strip()
+            try:
+                extra_documents = self._retrieve(retrieval_retry_query)[0]
+            except Exception:
+                extra_documents = []
+            if extra_documents:
+                combined: list[Document] = []
+                seen: set[tuple[str, str]] = set()
+                for document in [*context_documents, *extra_documents]:
+                    doc_id = str(
+                        document.metadata.get("doc_id")
+                        or document.metadata.get("url")
+                        or document.metadata.get("source")
+                    )
+                    digest = str(
+                        document.metadata.get("content_hash")
+                        or content_hash(document.page_content)
+                    )
+                    key = (doc_id, digest)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    combined.append(document)
+                context_documents = list(
+                    build_reranker(
+                        top_n=min(self.context_k, len(combined)),
+                        penalties=DEFAULT_DOC_TYPE_PENALTIES,
+                    ).compress_documents(combined, question)
+                )
+                retry_context = format_documents(context_documents)
+                retry_answer = self.answer_chain.invoke(
+                    {
+                        "context": retry_context,
+                        "question": question,
+                        "answer_language": answer_language,
+                    }
+                )
+                choose_retry = True
+                if self.critic.use_selector:
+                    try:
+                        choice = self.critic.select_chain.invoke(
+                            {
+                                "question": question,
+                                "context": retry_context,
+                                "draft": answer,
+                                "revised": retry_answer,
+                            }
+                        )
+                        import re as _re
+
+                        match = _re.search(r"\b([AB])\b", choice.upper())
+                        choose_retry = not (match and match.group(1) == "A")
+                    except Exception:
+                        choose_retry = True
+                if choose_retry and retry_answer.strip():
+                    answer = retry_answer
+                retrieval_retry_used = True
 
         # Hard guard: prompt instructions are probabilistic, so retry once
         # with a dedicated language-correction prompt when the output language
@@ -511,6 +593,8 @@ class RAGChain:
             revision_rounds=revision_rounds,
             critic_accepted=critic_accepted,
             critic_fallback=critic_fallback,
+            retrieval_retry_used=retrieval_retry_used,
+            retrieval_retry_query=retrieval_retry_query,
         )
 
 
@@ -533,6 +617,7 @@ def build_rag_chain(
     critic_max_rounds: int = 1,
     critic_trigger: str = "always",
     critic_selector: bool = False,
+    use_retrieval_retry: bool = False,
     embeddings: Any | None = None,
     catalog: ChunkCatalog | None = None,
     document_graph: DocumentGraph | None = None,
@@ -578,6 +663,7 @@ def build_rag_chain(
         critic_max_rounds=critic_max_rounds,
         critic_trigger=critic_trigger,
         critic_selector=critic_selector,
+        use_retrieval_retry=use_retrieval_retry,
         embeddings=embeddings,
         catalog=catalog,
         document_graph=document_graph,

@@ -235,6 +235,11 @@ def main() -> None:
         help="select draft vs revised instead of always using revised",
     )
     parser.add_argument(
+        "--retrieval-retry",
+        action="store_true",
+        help="re-retrieve once using critic missing_evidence",
+    )
+    parser.add_argument(
         "--critic-trigger",
         choices=("always", "auto", "never"),
         default="always",
@@ -266,6 +271,7 @@ def main() -> None:
         critic_max_rounds=args.critic_max_rounds,
         critic_trigger=args.critic_trigger,
         critic_selector=args.critic_selector,
+        use_retrieval_retry=args.retrieval_retry,
         candidate_k=args.candidate_k,
         coarse_k=args.coarse_k,
         use_graph=args.use_structural_graph,
@@ -301,6 +307,8 @@ def main() -> None:
                 "revision_rounds": response.revision_rounds,
                 "critic_accepted": response.critic_accepted,
                 "critic_fallback": response.critic_fallback,
+                "retrieval_retry_used": response.retrieval_retry_used,
+                "retrieval_retry_query": response.retrieval_retry_query,
                 "retrieved_urls": [
                     document.metadata.get("url")
                     for document in (response.retrieval_sources or [])
@@ -334,6 +342,8 @@ def main() -> None:
                 "revision_rounds": 0,
                 "critic_accepted": None,
                 "critic_fallback": None,
+                "retrieval_retry_used": False,
+                "retrieval_retry_query": None,
                 "retrieved_urls": [],
                 "context_urls": [],
                 "context": "",
