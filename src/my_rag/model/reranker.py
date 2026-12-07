@@ -41,6 +41,7 @@ def build_reranker(
     top_n: int = 4,
     model_name: str | None = None,
     penalties: dict[str, float] | None = None,
+    graph_boost_weight: float = 0.0,
 ) -> CrossEncoderReranker:
     if penalties is None:
         penalties = dict(DEFAULT_DOC_TYPE_PENALTIES)
@@ -55,6 +56,7 @@ def build_reranker(
         model=encoder,
         top_n=top_n, # 重排后保留的文档数量
         penalties=penalties,
+        graph_boost_weight=graph_boost_weight,
     )# 构筑重排系统
 
 
@@ -63,6 +65,7 @@ class DocTypePenalizedReranker(CrossEncoderReranker):
         dict[str, float],
         Field(default_factory=lambda: dict(DEFAULT_DOC_TYPE_PENALTIES)),
     ]
+    graph_boost_weight: float = 0.0
 
     def compress_documents(
         self,
@@ -77,7 +80,17 @@ class DocTypePenalizedReranker(CrossEncoderReranker):
         for document, score in zip(documents, scores):
             doc_type = document.metadata.get("doc_type")
             penalty = self.penalties.get(doc_type, 0.0)
-            docs_with_scores.append((document, float(score) - penalty))
+            graph_boost = float(
+                document.metadata.get("graph_boost", 0.0) or 0.0
+            )
+            docs_with_scores.append(
+                (
+                    document,
+                    float(score)
+                    - penalty
+                    + self.graph_boost_weight * graph_boost,
+                )
+            )
         result = sorted(
             docs_with_scores,
             key=lambda item: item[1],

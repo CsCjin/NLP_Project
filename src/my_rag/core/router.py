@@ -104,7 +104,10 @@ def _mask_urls_and_titles(question: str) -> str:
     return masked
 
 
-def route_query(question: str) -> RouteDecision:
+def route_query(
+    question: str,
+    enable_graph: bool = False,
+) -> RouteDecision:
     signals: list[str] = []
     url_hit = bool(URL_PATTERN.search(question))
     title_hit = bool(
@@ -148,6 +151,25 @@ def route_query(question: str) -> RouteDecision:
                 secondary_fields.add("platform")
 
     if not signals:
+        if enable_graph:
+            from my_rag.core.graph_router import classify_graph_route
+
+            graph_decision = classify_graph_route(question)
+            if graph_decision.use_graph:
+                return RouteDecision(
+                    route="graphrag",
+                    signals=("graphrag",),
+                    allowed_fields=(),
+                    reason=graph_decision.reason,
+                    features=graph_decision.features,
+                )
+            return RouteDecision(
+                route="default",
+                signals=(),
+                allowed_fields=(),
+                reason=graph_decision.reason,
+                features=graph_decision.features,
+            )
         return RouteDecision(
             route="default",
             signals=(),
