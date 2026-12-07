@@ -9,7 +9,13 @@
     "settings": {
       "critic_max_rounds": 1,
       "critic_trigger": "always",
-      "no_judge": false
+      "no_judge": false,
+      "candidate_k": 10,
+      "coarse_k": 5,
+      "use_structural_graph": false,
+      "use_critic": true,
+      "critic_selector": true,
+      "retrieval_retry": false
     },
     "rule_metrics": {
       "citation_present": 0.9745762711864406,
@@ -284,7 +290,13 @@
     "settings": {
       "critic_max_rounds": 1,
       "critic_trigger": "always",
-      "no_judge": false
+      "no_judge": false,
+      "candidate_k": 10,
+      "coarse_k": 5,
+      "use_structural_graph": false,
+      "use_critic": true,
+      "critic_selector": true,
+      "retrieval_retry": true
     },
     "rule_metrics": {
       "citation_present": 0.9830508474576272,

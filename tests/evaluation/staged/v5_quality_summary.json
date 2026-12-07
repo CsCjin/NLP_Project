@@ -1,0 +1,254 @@
+{
+  "name": "v5_quality_summary",
+  "versions": {
+    "v4": {
+      "composite": 0.8062953995157385,
+      "judge": {
+        "correctness": 0.5,
+        "faithfulness": 0.9915254237288136,
+        "completeness": 0.4830508474576271,
+        "citation_accuracy": 0.9830508474576272,
+        "refusal_correct": 0.7288135593220338,
+        "language_consistency": 1.0,
+        "conciseness": 0.9576271186440678
+      },
+      "rule_metrics": {
+        "citation_present": 0.9915254237288136,
+        "citation_valid": 0.9915254237288136,
+        "language_ok": 1.0,
+        "refusal_detected": 0.3389830508474576
+      },
+      "must_keep_coverage": 0.7121267150928168,
+      "critic": {
+        "revision_rate": 0.0,
+        "accepted_rate": 1.0,
+        "fallback_rate": 0.0
+      },
+      "retrieval_retry_rate": 0.0,
+      "settings": "one-pass generation (use_critic=False)"
+    },
+    "v5.1": {
+      "composite": 0.8075060532687651,
+      "judge": {
+        "correctness": 0.5,
+        "faithfulness": 0.9915254237288136,
+        "completeness": 0.4830508474576271,
+        "citation_accuracy": 0.9830508474576272,
+        "refusal_correct": 0.7203389830508474,
+        "language_consistency": 1.0,
+        "conciseness": 0.9745762711864406
+      },
+      "rule_metrics": {
+        "citation_present": 0.9915254237288136,
+        "citation_valid": 0.9915254237288136,
+        "language_ok": 1.0,
+        "refusal_detected": 0.3559322033898305
+      },
+      "must_keep_coverage": 0.711138014527845,
+      "critic": {
+        "revision_rate": 0.6271186440677966,
+        "accepted_rate": 0.3728813559322034,
+        "fallback_rate": 0.0
+      },
+      "retrieval_retry_rate": 0.0,
+      "settings": "critic on, trigger=always, max_rounds=1, no selector, no retry"
+    },
+    "v5.2": {
+      "composite": 0.8135593220338982,
+      "judge": {
+        "correctness": 0.5254237288135594,
+        "faithfulness": 1.0,
+        "completeness": 0.5084745762711864,
+        "citation_accuracy": 0.9830508474576272,
+        "refusal_correct": 0.7203389830508474,
+        "language_consistency": 1.0,
+        "conciseness": 0.9576271186440678
+      },
+      "rule_metrics": {
+        "citation_present": 0.9745762711864406,
+        "citation_valid": 0.9745762711864406,
+        "language_ok": 1.0,
+        "refusal_detected": 0.3474576271186441
+      },
+      "must_keep_coverage": 0.7145278450363196,
+      "critic": {
+        "revision_rate": 0.6694915254237288,
+        "accepted_rate": 0.3305084745762712,
+        "fallback_rate": 0.4322033898305085
+      },
+      "retrieval_retry_rate": 0.0,
+      "settings": "critic + draft/revised selector, no retry"
+    },
+    "v5.3": {
+      "composite": 0.8426150121065376,
+      "judge": {
+        "correctness": 0.6186440677966102,
+        "faithfulness": 0.9915254237288136,
+        "completeness": 0.6016949152542372,
+        "citation_accuracy": 0.940677966101695,
+        "refusal_correct": 0.8135593220338984,
+        "language_consistency": 1.0,
+        "conciseness": 0.9322033898305084
+      },
+      "rule_metrics": {
+        "citation_present": 0.9830508474576272,
+        "citation_valid": 0.9830508474576272,
+        "language_ok": 1.0,
+        "refusal_detected": 0.3474576271186441
+      },
+      "must_keep_coverage": 0.7343018563357546,
+      "critic": {
+        "revision_rate": 0.6610169491525424,
+        "accepted_rate": 0.3389830508474576,
+        "fallback_rate": 0.423728813559322
+      },
+      "retrieval_retry_rate": 0.6610169491525424,
+      "settings": "critic + selector + evidence-aware retrieval retry"
+    }
+  },
+  "stages": [
+    {
+      "name": "v5.1_vs_v4_quality",
+      "baseline": "v4",
+      "current": "v5.1",
+      "improved": [
+        "q012",
+        "q013",
+        "q021",
+        "q042",
+        "q064",
+        "q066",
+        "q067",
+        "q099",
+        "q101",
+        "q112"
+      ],
+      "degraded": [
+        "q016",
+        "q019",
+        "q023",
+        "q045",
+        "q068",
+        "q079",
+        "q082",
+        "q089"
+      ],
+      "baseline_cases": 118,
+      "current_cases": 118
+    },
+    {
+      "name": "v5.2_vs_v5.1_quality",
+      "baseline": "v5.1",
+      "current": "v5.2",
+      "improved": [
+        "q014",
+        "q016",
+        "q019",
+        "q023",
+        "q027",
+        "q044",
+        "q045",
+        "q053",
+        "q068",
+        "q073",
+        "q089",
+        "q103",
+        "q105"
+      ],
+      "degraded": [
+        "q013",
+        "q041",
+        "q042",
+        "q064",
+        "q065",
+        "q067",
+        "q070",
+        "q099",
+        "q101",
+        "q110",
+        "q111"
+      ],
+      "baseline_cases": 118,
+      "current_cases": 118
+    },
+    {
+      "name": "v5.3_vs_v5.2_quality",
+      "baseline": "v5.2",
+      "current": "v5.3",
+      "improved": [
+        "q003",
+        "q005",
+        "q010",
+        "q013",
+        "q016",
+        "q022",
+        "q025",
+        "q038",
+        "q041",
+        "q044",
+        "q053",
+        "q064",
+        "q065",
+        "q067",
+        "q068",
+        "q071",
+        "q074",
+        "q095",
+        "q108",
+        "q110"
+      ],
+      "degraded": [
+        "q006",
+        "q023",
+        "q040",
+        "q069",
+        "q073",
+        "q075",
+        "q078",
+        "q094",
+        "q103",
+        "q105",
+        "q112"
+      ],
+      "baseline_cases": 118,
+      "current_cases": 118
+    }
+  ],
+  "delta": {
+    "v5.1_vs_v4": {
+      "composite": 0.001210653753026647,
+      "correctness": 0.0,
+      "faithfulness": 0.0,
+      "completeness": 0.0,
+      "citation_accuracy": 0.0,
+      "refusal_correct": -0.008474576271186418,
+      "language_consistency": 0.0,
+      "conciseness": 0.016949152542372836
+    },
+    "v5.2_vs_v5.1": {
+      "composite": 0.006053268765133124,
+      "correctness": 0.025423728813559365,
+      "faithfulness": 0.008474576271186418,
+      "completeness": 0.02542372881355931,
+      "citation_accuracy": 0.0,
+      "refusal_correct": 0.0,
+      "language_consistency": 0.0,
+      "conciseness": -0.016949152542372836
+    },
+    "v5.3_vs_v5.2": {
+      "composite": 0.029055690072639306,
+      "correctness": 0.09322033898305082,
+      "faithfulness": -0.008474576271186418,
+      "completeness": 0.09322033898305082,
+      "citation_accuracy": -0.0423728813559322,
+      "refusal_correct": 0.09322033898305093,
+      "language_consistency": 0.0,
+      "conciseness": -0.025423728813559365
+    }
+  },
+  "notes": [
+    "Composite is the unweighted mean of the seven judge dimensions.",
+    "Per-case judge scores are 0/1; a one-case change is 0.0085 on 118 cases.",
+    "v5.3 improves correctness/completeness/refusal but trades citation accuracy and conciseness."
+  ]
+}

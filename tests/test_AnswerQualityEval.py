@@ -426,6 +426,12 @@ def main() -> None:
         "settings": {
             "critic_max_rounds": args.critic_max_rounds,
             "critic_trigger": args.critic_trigger,
+            "critic_selector": args.critic_selector,
+            "retrieval_retry": args.retrieval_retry,
+            "use_critic": args.mode == "current",
+            "candidate_k": args.candidate_k,
+            "coarse_k": args.coarse_k,
+            "use_structural_graph": args.use_structural_graph,
             "no_judge": args.no_judge,
         },
         "rule_metrics": {
@@ -479,6 +485,13 @@ def main() -> None:
             "fallback_rate": sum(
                 1 for record in generated if record.get("critic_fallback")
             )
+            / len(generated)
+            if generated
+            else 0.0,
+        },
+        "retrieval": {
+            "used_rate": sum(
+                1 for record in generated if record.get("retrieval_retry_used"))
             / len(generated)
             if generated
             else 0.0,
@@ -541,6 +554,10 @@ def main() -> None:
             f"- revision_rate: {summary['critic']['revision_rate']:.4f}",
             f"- accepted_rate: {summary['critic']['accepted_rate']:.4f}",
             f"- fallback_rate: {summary['critic']['fallback_rate']:.4f}",
+            "",
+            "## Retrieval retry",
+            "",
+            f"- used_rate: {summary['retrieval']['used_rate']:.4f}",
             "",
         ]
     )

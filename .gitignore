@@ -35,7 +35,8 @@ langchain_docs/
 resource/
 rank_of_embedding.png
 路线.txt
-回归测试执行.txt
+回归测试执行*.txt
+回归测试执行*.md
 data/
 
 # Generated vector store and caches
