@@ -230,6 +230,11 @@ def main() -> None:
     parser.add_argument("--coarse-k", type=int, default=8)
     parser.add_argument("--critic-max-rounds", type=int, default=1)
     parser.add_argument(
+        "--critic-selector",
+        action="store_true",
+        help="select draft vs revised instead of always using revised",
+    )
+    parser.add_argument(
         "--critic-trigger",
         choices=("always", "auto", "never"),
         default="always",
@@ -260,6 +265,7 @@ def main() -> None:
         use_critic=args.mode == "current",
         critic_max_rounds=args.critic_max_rounds,
         critic_trigger=args.critic_trigger,
+        critic_selector=args.critic_selector,
         candidate_k=args.candidate_k,
         coarse_k=args.coarse_k,
         use_graph=args.use_structural_graph,

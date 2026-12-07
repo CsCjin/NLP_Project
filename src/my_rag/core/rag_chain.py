@@ -159,6 +159,7 @@ class RAGChain:
         use_critic: bool = False,
         critic_max_rounds: int = 1,
         critic_trigger: str = "always",
+        critic_selector: bool = False,
         embeddings: Any | None = None,
         catalog: ChunkCatalog | None = None,
         document_graph: DocumentGraph | None = None,
@@ -200,6 +201,7 @@ class RAGChain:
                 llm,
                 max_rounds=critic_max_rounds,
                 trigger=critic_trigger,
+                use_selector=critic_selector,
             )
             if use_critic
             else None
@@ -530,6 +532,7 @@ def build_rag_chain(
     use_critic: bool = False,
     critic_max_rounds: int = 1,
     critic_trigger: str = "always",
+    critic_selector: bool = False,
     embeddings: Any | None = None,
     catalog: ChunkCatalog | None = None,
     document_graph: DocumentGraph | None = None,
@@ -574,6 +577,7 @@ def build_rag_chain(
         use_critic=use_critic,
         critic_max_rounds=critic_max_rounds,
         critic_trigger=critic_trigger,
+        critic_selector=critic_selector,
         embeddings=embeddings,
         catalog=catalog,
         document_graph=document_graph,

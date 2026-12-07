@@ -87,6 +87,26 @@ REVISE_PROMPT = ChatPromptTemplate.from_messages(
     ]
 )
 
+SELECT_PROMPT = ChatPromptTemplate.from_messages(
+    [
+        (
+            "system",
+            "你是 RAG 答案选择器。比较 A（初稿）和 B（修订稿），"
+            "只依据给定上下文，选择事实更准确、证据更充分、引用更可靠的一份。\n"
+            "如果两者接近，优先选择更简洁、没有新增无依据内容的一份。\n"
+            "只输出一个大写字母 A 或 B，不要解释。",
+        ),
+        (
+            "human",
+            "问题：\n{question}\n\n"
+            "上下文：\n{context}\n\n"
+            "A（初稿）：\n{draft}\n\n"
+            "B（修订稿）：\n{revised}\n\n"
+            "选择 A 还是 B？",
+        ),
+    ]
+)
+
 
 @dataclass
 class CritiqueIssue:
@@ -142,6 +162,7 @@ class LoopResult:
     rule_guard_passed: bool = True
     revised: bool = False
     fallback_to_draft: bool = False
+    selected_draft: bool = False
 
 
 def parse_critique(text: str) -> Critique:
@@ -270,12 +291,15 @@ class DraftCriticLoop:
         max_rounds: int = 1,
         use_llm_critic: bool = True,
         trigger: str = "always",
+        use_selector: bool = False,
     ) -> None:
         self.critic_chain = CRITIC_PROMPT | llm | StrOutputParser()
         self.revise_chain = REVISE_PROMPT | llm | StrOutputParser()
+        self.select_chain = SELECT_PROMPT | llm | StrOutputParser()
         self.max_rounds = max(0, max_rounds)
         self.use_llm_critic = use_llm_critic
         self.trigger = trigger
+        self.use_selector = use_selector
 
     def should_trigger(
         self,
@@ -405,6 +429,36 @@ class DraftCriticLoop:
                 revised=True,
                 fallback_to_draft=True,
             )
+        if (
+            self.use_selector
+            and revised.strip()
+            and revised.strip() != draft.strip()
+        ):
+            try:
+                choice = self.select_chain.invoke(
+                    {
+                        "question": question,
+                        "context": context,
+                        "draft": draft,
+                        "revised": revised,
+                    }
+                )
+                match = re.search(r"\b([AB])\b", choice.upper())
+                if match and match.group(1) == "A":
+                    return LoopResult(
+                        answer=draft,
+                        draft=draft,
+                        critique=critique,
+                        revision_rounds=1,
+                        critic_accepted=False,
+                        rule_guard_passed=True,
+                        revised=True,
+                        fallback_to_draft=True,
+                        selected_draft=True,
+                    )
+            except Exception:
+                pass
+
         return LoopResult(
             answer=revised or draft,
             draft=draft,
