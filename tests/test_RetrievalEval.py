@@ -1,4 +1,4 @@
-"""Stage v1 retrieval evaluation: dense retrieval + fixed post-processing."""
+"""Stage v2 retrieval evaluation: BM25 + dense hybrid."""
 
 from __future__ import annotations
 
@@ -12,13 +12,13 @@ from typing import Any
 
 from my_rag.config import PROJECT_ROOT, VECTOR_STORE_DIR
 from my_rag.core.chunk_catalog import build_chunk_catalog
-from my_rag.core.retriever import retrieve_documents_with_rerank
+from my_rag.core.hybrid import retrieve_hybrid_with_rerank
 from my_rag.core.vector_store import load_vector_store
 from my_rag.model.embedding import get_embedding_model
 from my_rag.model.reranker import DEFAULT_DOC_TYPE_PENALTIES
 
 DEFAULT_DATASET = PROJECT_ROOT / "tests" / "qa_set_v2.jsonl"
-DEFAULT_REPORT = PROJECT_ROOT / "data" / "staged" / "v1_retrieval.json"
+DEFAULT_REPORT = PROJECT_ROOT / "data" / "staged" / "v2_retrieval.json"
 
 
 def load_cases(path: Path) -> list[dict[str, Any]]:
@@ -75,7 +75,7 @@ def mean_metrics(records: list[dict], k: int) -> dict[str, float]:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="v1 dense retrieval evaluation")
+    parser = argparse.ArgumentParser(description="v2 hybrid retrieval evaluation")
     parser.add_argument("--dataset", type=Path, default=DEFAULT_DATASET)
     parser.add_argument("--k", type=parse_ks, default=parse_ks("1,3,5"))
     parser.add_argument("--candidate-k", type=int, default=50)
@@ -99,13 +99,13 @@ def main() -> None:
         question = case.get("standalone_question") or case["question"]
         relevant = list(case.get("relevant_urls") or [])
         try:
-            docs = retrieve_documents_with_rerank(
+            docs = retrieve_hybrid_with_rerank(
                 vector_store,
                 catalog,
                 question,
-                k=final_k,
                 candidate_k=args.candidate_k,
                 coarse_k=args.coarse_k,
+                final_k=final_k,
                 doc_type_penalties=DEFAULT_DOC_TYPE_PENALTIES,
                 expand_siblings=True,
                 sibling_window=2,
@@ -144,8 +144,8 @@ def main() -> None:
         by_type[str(record["question_type"] or "unknown")].append(record)
 
     summary = {
-        "stage": "v1",
-        "mode": "dense",
+        "stage": "v2",
+        "mode": "hybrid",
         "dataset": str(args.dataset),
         "cases": len(records),
         "retrieval_cases": len(retrieval_records),
@@ -157,7 +157,7 @@ def main() -> None:
             "cutoffs": args.k,
         },
         "route_accuracy": None,
-        "route_counts": {"dense": len(records)},
+        "route_counts": {"hybrid": len(records)},
         "metrics": {str(k): mean_metrics(retrieval_records, k) for k in args.k},
         "by_question_type": {
             name: {"cases": len(items), **mean_metrics(items, final_k)}

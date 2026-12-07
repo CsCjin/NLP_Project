@@ -1,16 +1,18 @@
-"""Chunk catalog and sibling expansion.
+"""Chunk catalog, BM25 index and sibling expansion.
 
 The catalog is built from the same markdown splitter used to build the vector
 store. It provides:
 
-- a deduplicated chunk view for sibling expansion;
+- a deduplicated chunk view for BM25 and sibling expansion;
 - a ``(doc_id, content_hash)`` lookup to enrich dense-retrieval hits with
   parent/section metadata;
+- a BM25 index with optional metadata filtering;
 - sibling expansion by ``parent_id``.
 """
 
 import hashlib
 import pickle
+import re
 import time
 from collections import defaultdict
 from pathlib import Path
@@ -18,6 +20,7 @@ from typing import Any
 
 import numpy as np
 from langchain_core.documents import Document
+from sklearn.feature_extraction.text import CountVectorizer
 
 from my_rag.config import DOCS_DIR, PROJECT_ROOT
 from my_rag.ingestion.splitter import load_and_split
@@ -27,9 +30,117 @@ DEFAULT_CACHE_PATH = (
     PROJECT_ROOT / "data" / "cache" / "chunk_catalog.pkl"
 )
 
+TOKEN_PATTERN = re.compile(
+    r"[A-Za-z_][A-Za-z0-9_.\-]*|\d+(?:\.\d+)*|[\u4e00-\u9fff]"
+)
+
+
+def tokenize(text: str) -> list[str]:
+    return [token.lower() for token in TOKEN_PATTERN.findall(text or "")]
+
 
 def content_hash(text: str) -> str:
     return hashlib.sha1((text or "").strip().encode("utf-8")).hexdigest()
+
+
+class BM25Index:
+    """Minimal BM25Okapi implementation over a sparse document-term matrix."""
+
+    def __init__(
+        self,
+        documents: list[Document],
+        k1: float = 1.5,
+        b: float = 0.75,
+    ) -> None:
+        self.k1 = k1
+        self.b = b
+        self.documents = documents
+        texts = [document.page_content for document in documents]
+        self.vectorizer = CountVectorizer(
+            analyzer=tokenize,
+            dtype=np.int32,
+        )
+        self.matrix = self.vectorizer.fit_transform(texts)
+        self.n_docs = self.matrix.shape[0]
+        self.doc_len = np.asarray(
+            self.matrix.sum(axis=1)
+        ).ravel().astype(float)
+        self.avgdl = (
+            float(self.doc_len.mean()) if self.n_docs else 0.0
+        )
+        document_frequency = np.bincount(
+            self.matrix.indices,
+            minlength=self.matrix.shape[1],
+        )
+        self.idf = np.log(
+            (self.n_docs - document_frequency + 0.5)
+            / (document_frequency + 0.5)
+            + 1.0
+        )
+        self.vocabulary = self.vectorizer.vocabulary_
+
+    def search(
+        self,
+        query: str,
+        k: int = 50,
+        allowed_mask: np.ndarray | None = None,
+    ) -> list[tuple[int, float]]:
+        if self.n_docs == 0:
+            return []
+
+        scores = np.zeros(self.n_docs, dtype=float)
+        for term in tokenize(query):
+            term_index = self.vocabulary.get(term)
+            if term_index is None:
+                continue
+
+            column = (
+                self.matrix[:, term_index]
+                .toarray()
+                .ravel()
+                .astype(float)
+            )
+            non_zero = column > 0
+            if allowed_mask is not None:
+                non_zero &= allowed_mask
+            if not np.any(non_zero):
+                continue
+
+            denominator = column[non_zero] + self.k1 * (
+                1.0
+                - self.b
+                + self.b * self.doc_len[non_zero] / self.avgdl
+            )
+            scores[non_zero] += (
+                self.idf[term_index]
+                * column[non_zero]
+                * (self.k1 + 1.0)
+                / denominator
+            )
+
+        if allowed_mask is not None:
+            scores[~allowed_mask] = -np.inf
+
+        finite_scores = np.isfinite(scores)
+        if not np.any(finite_scores):
+            return []
+
+        k = min(k, int(np.count_nonzero(finite_scores)))
+        if k <= 0:
+            return []
+        if k >= self.n_docs:
+            top_indices = np.argsort(scores)[::-1][:k]
+        else:
+            top_indices = np.argpartition(scores, -k)[-k:]
+            top_indices = top_indices[
+                np.argsort(scores[top_indices])[::-1]
+            ]
+
+        return [
+            (int(index), float(scores[index]))
+            for index in top_indices
+            if np.isfinite(scores[index])
+        ]
 
 
 def dedupe_documents(documents: list[Document]) -> list[Document]:
@@ -108,6 +219,7 @@ class ChunkCatalog:
                 )
             )
 
+        self.bm25 = BM25Index(self.documents)
 
     @staticmethod
     def _matches(
@@ -315,7 +427,7 @@ def build_chunk_catalog(
     cache_path: Path | None = DEFAULT_CACHE_PATH,
     force_rebuild: bool = False,
 ) -> ChunkCatalog:
-    """Build or load the deduplicated chunk catalog cache."""
+    """Build or load the deduplicated chunk catalog and BM25 cache."""
     fingerprint = _source_fingerprint()
 
     if cache_path and cache_path.exists() and not force_rebuild:

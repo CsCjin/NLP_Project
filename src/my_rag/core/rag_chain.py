@@ -16,10 +16,10 @@ from my_rag.core.document_graph import (
     DocumentGraph,
     build_document_graph,
 )
-from my_rag.core.retriever import (
+from my_rag.core.hybrid import (
     DEFAULT_CANDIDATE_K,
     DEFAULT_COARSE_K,
-    retrieve_documents_with_rerank,
+    retrieve_hybrid_with_rerank,
 )
 from my_rag.model.reranker import (
     DEFAULT_DOC_TYPE_PENALTIES,
@@ -149,13 +149,13 @@ class RAGChain:
         )
 
     def _retrieve(self, question: str) -> list[Document]:
-        return retrieve_documents_with_rerank(
+        return retrieve_hybrid_with_rerank(
             self.vector_store,
             self.catalog,
             question,
-            k=self.k,
             candidate_k=self.candidate_k,
             coarse_k=self.coarse_k,
+            final_k=self.k,
             doc_type_penalties=DEFAULT_DOC_TYPE_PENALTIES,
             expand_siblings=True,
             sibling_window=2,
@@ -169,7 +169,7 @@ class RAGChain:
                 answer="未在检索到的文档中找到相关信息。",
                 sources=[],
                 retrieval_sources=[],
-                route="dense",
+                route="hybrid",
                 search_query=question,
             )
 
@@ -204,7 +204,7 @@ class RAGChain:
             answer=answer,
             sources=context_documents,
             retrieval_sources=documents,
-            route="dense",
+            route="hybrid",
             search_query=question,
         )
 
