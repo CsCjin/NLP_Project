@@ -12,6 +12,7 @@ from my_rag.core.chunk_catalog import (
     ChunkCatalog,
     build_chunk_catalog,
 )
+from my_rag.core.draft_critic import DraftCriticLoop
 from my_rag.core.document_graph import (
     DocumentGraph,
     build_document_graph,
@@ -110,6 +111,11 @@ class RAGResponse:
     graph_used: bool = False
     graph_seeds: list[str] | None = None
     graph_query: str | None = None
+    draft_answer: str | None = None
+    critique: dict | None = None
+    revision_rounds: int = 0
+    critic_accepted: bool = True
+    critic_fallback: bool = False
 
 
 def format_documents(documents: list[Document]) -> str:
@@ -150,6 +156,9 @@ class RAGChain:
         graph_retriever: Any | None = None,
         graph_candidate_k: int = 4,
         graph_query_expansion: bool = False,
+        use_critic: bool = False,
+        critic_max_rounds: int = 1,
+        critic_trigger: str = "always",
         embeddings: Any | None = None,
         catalog: ChunkCatalog | None = None,
         document_graph: DocumentGraph | None = None,
@@ -185,6 +194,16 @@ class RAGChain:
         self.graph_candidate_k = graph_candidate_k
         self.graph_query_expansion = graph_query_expansion
         self.graph_retriever = graph_retriever
+        self.use_critic = use_critic
+        self.critic = (
+            DraftCriticLoop(
+                llm,
+                max_rounds=critic_max_rounds,
+                trigger=critic_trigger,
+            )
+            if use_critic
+            else None
+        )
         if (
             self.use_graphrag
             and self.graph_retriever is None
@@ -431,13 +450,36 @@ class RAGChain:
                 )
 
         answer_language = detect_answer_language(question)
-        answer = self.answer_chain.invoke(
+        context_text = format_documents(context_documents)
+        draft_answer = self.answer_chain.invoke(
             {
-                "context": format_documents(context_documents),
+                "context": context_text,
                 "question": question,
                 "answer_language": answer_language,
             }
         )
+        answer = draft_answer
+        critique = None
+        revision_rounds = 0
+        critic_accepted = True
+        critic_fallback = False
+        if self.critic is not None:
+            loop_result = self.critic.run(
+                question=question,
+                context=context_text,
+                draft=draft_answer,
+                answer_language=answer_language,
+                route=route,
+            )
+            answer = loop_result.answer
+            critique = (
+                loop_result.critique.to_dict()
+                if loop_result.critique is not None
+                else None
+            )
+            revision_rounds = loop_result.revision_rounds
+            critic_accepted = loop_result.critic_accepted
+            critic_fallback = loop_result.fallback_to_draft
 
         # Hard guard: prompt instructions are probabilistic, so retry once
         # with a dedicated language-correction prompt when the output language
@@ -462,6 +504,11 @@ class RAGChain:
             graph_used=graph_used,
             graph_seeds=graph_seeds,
             graph_query=graph_query,
+            draft_answer=draft_answer,
+            critique=critique,
+            revision_rounds=revision_rounds,
+            critic_accepted=critic_accepted,
+            critic_fallback=critic_fallback,
         )
 
 
@@ -480,6 +527,9 @@ def build_rag_chain(
     graph_retriever: Any | None = None,
     graph_candidate_k: int = 4,
     graph_query_expansion: bool = False,
+    use_critic: bool = False,
+    critic_max_rounds: int = 1,
+    critic_trigger: str = "always",
     embeddings: Any | None = None,
     catalog: ChunkCatalog | None = None,
     document_graph: DocumentGraph | None = None,
@@ -521,6 +571,9 @@ def build_rag_chain(
         graph_retriever=graph_retriever,
         graph_candidate_k=graph_candidate_k,
         graph_query_expansion=graph_query_expansion,
+        use_critic=use_critic,
+        critic_max_rounds=critic_max_rounds,
+        critic_trigger=critic_trigger,
         embeddings=embeddings,
         catalog=catalog,
         document_graph=document_graph,
