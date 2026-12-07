@@ -221,6 +221,13 @@ def main() -> None:
         action="store_true",
         help="only rule metrics; useful for a quick smoke test",
     )
+    parser.add_argument(
+        "--use-structural-graph",
+        action="store_true",
+        help="enable document_graph context expansion (slow)",
+    )
+    parser.add_argument("--candidate-k", type=int, default=20)
+    parser.add_argument("--coarse-k", type=int, default=8)
     parser.add_argument("--critic-max-rounds", type=int, default=1)
     parser.add_argument(
         "--critic-trigger",
@@ -253,6 +260,9 @@ def main() -> None:
         use_critic=args.mode == "current",
         critic_max_rounds=args.critic_max_rounds,
         critic_trigger=args.critic_trigger,
+        candidate_k=args.candidate_k,
+        coarse_k=args.coarse_k,
+        use_graph=args.use_structural_graph,
     )
     judge = None if args.no_judge else build_judge(args.timeout)
 

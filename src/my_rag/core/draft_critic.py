@@ -343,7 +343,13 @@ class DraftCriticLoop:
             except Exception:
                 critique = rule
 
-        if critique.verdict == "accept" or not critique.blocking_issues:
+        needs_revision = bool(
+            critique.blocking_issues
+            or critique.unsupported_claims
+            or critique.missing_evidence
+            or critique.verdict in {"revise", "reject"}
+        )
+        if not needs_revision:
             return LoopResult(
                 answer=draft,
                 draft=draft,
