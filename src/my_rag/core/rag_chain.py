@@ -21,6 +21,11 @@ from my_rag.core.hybrid import (
     DEFAULT_COARSE_K,
     retrieve_hybrid_with_rerank,
 )
+from my_rag.core.retriever import (
+    build_self_query_retriever,
+    construct_structured_query,
+)
+from my_rag.core.router import route_query
 from my_rag.model.reranker import (
     DEFAULT_DOC_TYPE_PENALTIES,
     build_reranker,
@@ -127,6 +132,7 @@ class RAGChain:
         candidate_k: int = DEFAULT_CANDIDATE_K,
         coarse_k: int = DEFAULT_COARSE_K,
         context_k: int = 8,
+        use_router: bool = True,
         use_graph: bool = True,
         catalog: ChunkCatalog | None = None,
         document_graph: DocumentGraph | None = None,
@@ -137,40 +143,108 @@ class RAGChain:
         self.candidate_k = candidate_k
         self.coarse_k = coarse_k
         self.context_k = context_k
+        self.use_router = use_router
         self.catalog = catalog or build_chunk_catalog()
         self.document_graph = (
             document_graph
             if document_graph is not None
             else build_document_graph(self.catalog) if use_graph else None
         )
+        self.self_query_retrievers: dict[tuple[str, ...], Any] = {}
         self.answer_chain = PROMPT | llm | StrOutputParser()
         self.language_retry_chain = (
             LANGUAGE_RETRY_PROMPT | llm | StrOutputParser()
         )
 
-    def _retrieve(self, question: str) -> list[Document]:
-        return retrieve_hybrid_with_rerank(
+    def _get_self_query_retriever(self, allowed_fields: tuple[str, ...]) -> Any:
+        if allowed_fields not in self.self_query_retrievers:
+            self.self_query_retrievers[allowed_fields] = (
+                build_self_query_retriever(
+                    self.vector_store,
+                    self.llm,
+                    k=self.candidate_k,
+                    allowed_fields=allowed_fields,
+                )
+            )
+        return self.self_query_retrievers[allowed_fields]
+
+    def _retrieve(
+        self,
+        question: str,
+    ) -> tuple[list[Document], str, str, dict | None, bool]:
+        if self.use_router:
+            decision = route_query(question)
+            route = decision.route
+            search_query = question
+            metadata_filter = None
+            if route == "self_query":
+                retriever = self._get_self_query_retriever(
+                    tuple(decision.allowed_fields)
+                )
+                structured = construct_structured_query(retriever, question)
+                search_query, search_kwargs = (
+                    retriever.structured_query_translator.visit_structured_query(
+                        structured
+                    )
+                )
+                search_query = search_query.strip() or question
+                metadata_filter = search_kwargs.get("filter")
+        else:
+            route = "default"
+            search_query = question
+            metadata_filter = None
+
+        documents = retrieve_hybrid_with_rerank(
             self.vector_store,
             self.catalog,
-            question,
+            search_query,
             candidate_k=self.candidate_k,
             coarse_k=self.coarse_k,
             final_k=self.k,
+            metadata_filter=metadata_filter,
             doc_type_penalties=DEFAULT_DOC_TYPE_PENALTIES,
             expand_siblings=True,
             sibling_window=2,
             max_chars=3000,
         )
 
+        fallback_used = False
+        if not documents and metadata_filter is not None:
+            fallback_used = True
+            documents = retrieve_hybrid_with_rerank(
+                self.vector_store,
+                self.catalog,
+                question,
+                candidate_k=self.candidate_k,
+                coarse_k=self.coarse_k,
+                final_k=self.k,
+                metadata_filter=None,
+                doc_type_penalties=DEFAULT_DOC_TYPE_PENALTIES,
+                expand_siblings=True,
+                sibling_window=2,
+                max_chars=3000,
+            )
+            search_query = question
+            metadata_filter = None
+        return documents, route, search_query, metadata_filter, fallback_used
+
     def ask(self, question: str) -> RAGResponse:
-        documents = self._retrieve(question)
+        (
+            documents,
+            route,
+            search_query,
+            metadata_filter,
+            fallback_used,
+        ) = self._retrieve(question)
         if not documents:
             return RAGResponse(
-                answer="未在检索到的文档中找到相关信息。",
+                answer="????????????????",
                 sources=[],
                 retrieval_sources=[],
-                route="hybrid",
-                search_query=question,
+                route=route,
+                search_query=search_query,
+                metadata_filter=metadata_filter,
+                fallback_used=fallback_used,
             )
 
         context_documents = documents
@@ -204,8 +278,10 @@ class RAGChain:
             answer=answer,
             sources=context_documents,
             retrieval_sources=documents,
-            route="hybrid",
-            search_query=question,
+            route=route,
+            search_query=search_query,
+            metadata_filter=metadata_filter,
+            fallback_used=fallback_used,
         )
 
 
@@ -216,6 +292,7 @@ def build_rag_chain(
     candidate_k: int = DEFAULT_CANDIDATE_K,
     coarse_k: int = DEFAULT_COARSE_K,
     context_k: int = 8,
+    use_router: bool = True,
     use_graph: bool = True,
     catalog: ChunkCatalog | None = None,
     document_graph: DocumentGraph | None = None,
@@ -240,6 +317,7 @@ def build_rag_chain(
         candidate_k=candidate_k,
         coarse_k=coarse_k,
         context_k=context_k,
+        use_router=use_router,
         use_graph=use_graph,
         catalog=catalog,
         document_graph=document_graph,
