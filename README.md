@@ -1,9 +1,9 @@
-# My RAG：LangChain 文档智能问答（GraphRAG Routing Baseline）
+# My RAG：LangChain 文档智能问答（GraphRAG + Draft-Critic）
 
-> 版本：`v3.1-graphrag-routing`  
-> 基线日期：2026-12-07  
-> 当前版本 tag：`graphrag-routing-v1.1`  
-> 归档的不含 GraphRAG 版本 tag：`baseline-no-graphrag-v1`
+> 版本：`v5.3-evidence-retry`  
+> 质量评测日期：2026-12-08  
+> 当前版本 tag：`v5.3.0-evidence-retry`  
+> 上一稳定版本 tag：`v4.0-graphrag`
 
 本仓库是一个基于 LangChain 官方文档的 RAG 问答系统。当前版本在原有
 Router → Hybrid → Rerank → 结构图扩展 → LLM 的链路上，新增了：
@@ -15,6 +15,15 @@ Router → Hybrid → Rerank → 结构图扩展 → LLM 的链路上，新增�
 - **统一评测集 `qa_set_v2.jsonl`**：118 条，覆盖旧评测集和此前缺失的问题类型；
 - **可复现的 baseline 对比**：归档版本 `baseline-no-graphrag-v1` 与启用
   GraphRAG 的 `graphrag-routing-v1` 使用同一套评测设置。
+
+v5 进一步在生成阶段加入：
+
+- **有界 Draft-Critic**（v5.1）：规则 critic + LLM critic，最多 1 轮修订，
+  修订后重新跑引用/语言 guard；
+- **Draft vs Revised 选择器**（v5.2）：避免“为改而改”，在初稿和修订稿之间
+  选择证据更可靠的一份；
+- **证据感知重检索**（v5.3）：当 critique 指出 `missing_evidence` 或
+  `unsupported_claims` 时，用缺失项做一次补充检索，再生成并选择。
 
 当前 GraphRAG 路由子集（18 条）的检索结果：
 
@@ -78,6 +87,9 @@ Markdown 文档
   → document_graph.py：结构图 context 扩展
   → context rerank top 8
   → rag_chain.py：Prompt + DeepSeek + 语言一致性保护
+  → draft_critic.py：规则/LLM critic → 最多 1 轮修订 → selector
+  → （v5.3）critique 缺证据时补充检索 → 再生成/选择
+  → RAGResponse（answer / draft / critique / retry 元数据）
 ```
 
 GraphRAG 不是在所有问题上启用，也不是简单地把图 section 塞进上下文。
@@ -111,7 +123,8 @@ src/my_rag/
 │   ├── chunk_catalog.py      # 去重 catalog、BM25、兄弟合并、缓存
 │   ├── hybrid.py             # BM25 + dense 融合、两阶段 rerank、图候选融合
 │   ├── document_graph.py     # Page/Section/Chunk 结构图与 context 扩展
-│   └── rag_chain.py          # 生产 RAGChain
+│   ├── draft_critic.py       # 有界 Draft-Critic-Reviser + selector
+│   └── rag_chain.py          # 生产 RAGChain（critic / retry 开关）
 └── graphrag/
     ├── schema.py             # 实体/关系类型、SectionUnit、归一化工具
     ├── sections.py           # section 抽取单元、去重、chunk 溯源、SectionIndex
@@ -141,11 +154,17 @@ tests/
 ├── test_RouterQuery.py
 ├── test_RouterQuery_v2.py
 ├── test_AnswerGeneration.py
+├── test_AnswerQualityEval.py  # 最终答案质量评测（baseline/current + judge）
+├── test_DraftCritic.py        # critic 规则/选择器离线单测
+├── make_quality_report.py     # 单阶段质量对比报告
+├── make_quality_summary.py    # 累积质量汇总
+├── make_stage_report.py       # 单阶段检索对比报告
 ├── test_FinalPipeline.py
 └── evaluation/
     ├── qa_set.jsonl          # 旧 62 条（历史基线）
     ├── qa_set_v2.jsonl       # 统一 118 条评测集
     ├── title_catalog.json
+    ├── staged/               # 逐阶段累积报告（v2→v3→v4→v5）
     └── test_graphrag/
         ├── router_v3_report.json / .md
         └── retrieval_comparison.json / .md
@@ -482,19 +501,134 @@ tests/evaluation/test_retrieval_oneclick/retrieval_report.json / .md
 
 ---
 
-## 5. 归档与版本
+## 5. v5：Draft-Critic 质量迭代
 
-```text
-baseline-no-graphrag-v1   归档的无 GraphRAG 版本
-graphrag-routing-v1       当前 GraphRAG 路由版本
+### 5.1 三阶段设计
+
+| 版本 | 生成阶段改动 | 目的 |
+|---|---|---|
+| v5.1 | 有界 Draft-Critic-Reviser：规则 critic + LLM critic，最多 1 轮修订，`trigger=always` | 建立可回退的答案自检/修订链路 |
+| v5.2 | 增加 Draft vs Revised selector | 避免低质量修订覆盖正确初稿 |
+| v5.3 | critique 指出缺证据时做一次证据感知重检索 | 修补“答案缺证据/不完整” |
+
+公共约束：
+
+- 最多 1 轮修订，避免无限循环；
+- 修订后重新检查引用 ID 和语言，guard 失败回退初稿；
+- selector 只做 A/B 选择，不引入新事实；
+- v5.3 的重检索只补充上下文，最终答案仍由 selector 决定。
+
+### 5.2 质量评测设置
+
+- 数据集：`tests/qa_set_v2.jsonl`，118 条；
+- baseline：`use_critic=False`，即 v4 生成路径；
+- 检索设置：`candidate_k=10`、`coarse_k=5`，baseline/current 完全一致；
+- 结构图 context 扩展默认关闭（`use_graph=False`），避免 q008 长尾卡住；
+- Judge：DeepSeek，7 维 0/1 打分；规则指标：引用存在/有效、语言、拒答、
+  `must_keep_coverage`。
+
+### 5.3 结果
+
+| 版本 | Correctness | Faithfulness | Completeness | Citation | Refusal | Language | Conciseness | 综合 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| v4 | 0.5000 | 0.9915 | 0.4831 | 0.9831 | 0.7288 | 1.0000 | 0.9576 | 0.8063 |
+| v5.1 | 0.5000 | 0.9915 | 0.4831 | 0.9831 | 0.7203 | 1.0000 | 0.9746 | 0.8075 |
+| v5.2 | 0.5254 | 1.0000 | 0.5085 | 0.9831 | 0.7203 | 1.0000 | 0.9576 | 0.8136 |
+| v5.3 | 0.6186 | 0.9915 | 0.6017 | 0.9407 | 0.8136 | 1.0000 | 0.9322 | **0.8426** |
+
+阶段增量（综合分是 7 维等权平均）：
+
+| 阶段 | 综合 Δ | Correctness Δ | Completeness Δ | 结论 |
+|---|---:|---:|---:|---|
+| v5.1 vs v4 | +0.0012 | +0.0000 | +0.0000 | 主指标持平，引入 critic 基础设施 |
+| v5.2 vs v5.1 | +0.0061 | +0.0254 | +0.0254 | selector 过滤低质量修订，主指标提升 |
+| v5.3 vs v5.2 | +0.0291 | +0.0932 | +0.0932 | 证据感知重检索显著提升覆盖与正确性 |
+
+权衡：
+
+- v5.1 的 refusal 下降 0.0085（118 条中的 1 条），conciseness 提升 0.0169；
+- v5.2 的 conciseness 下降 0.0169，其余主指标持平或提升；
+- v5.3 的 correctness/completeness/refusal 各提升 0.0932，但 citation
+  accuracy 下降 0.0424、conciseness 下降 0.0254；综合分仍提升 0.0291。
+  v5.3 是“准确性优先”的版本；如果引用准确性是硬约束，v5.2 是更保守的选择。
+- 每个阶段的综合分都上升，因此没有阶段被回退。per-case 0/1 judge 有噪声，
+  单条变化约等于 0.0085，解读时应以整体趋势为准。
+
+### 5.4 复现
+
+```powershell
+# baseline（v4 生成路径）
+python tests/test_AnswerQualityEval.py --mode baseline --restart --workers 4 `
+  --candidate-k 10 --coarse-k 5 `
+  --report data/staged/v5.1_baseline_quality.json
+
+# v5.1
+python tests/test_AnswerQualityEval.py --mode current --restart --workers 4 `
+  --candidate-k 10 --coarse-k 5 `
+  --report data/staged/v5.1_quality.json
+
+# v5.2
+python tests/test_AnswerQualityEval.py --mode current --restart --workers 4 `
+  --candidate-k 10 --coarse-k 5 --critic-selector `
+  --report data/staged/v5.2_quality.json
+
+# v5.3
+python tests/test_AnswerQualityEval.py --mode current --restart --workers 4 `
+  --candidate-k 10 --coarse-k 5 --critic-selector --retrieval-retry `
+  --report data/staged/v5.3_quality.json
+
+# 单阶段对比报告
+python tests/make_quality_report.py `
+  --baseline data/staged/v5.1_quality.json `
+  --current data/staged/v5.2_quality.json `
+  --name v5.2_vs_v5.1_quality `
+  --output tests/evaluation/staged/v5.2_vs_v5.1_quality.json
+
+# 累计汇总
+python tests/make_quality_summary.py `
+  --report tests/evaluation/staged/v5.1_vs_v4_quality.json `
+  --report tests/evaluation/staged/v5.2_vs_v5.1_quality.json `
+  --report tests/evaluation/staged/v5.3_vs_v5.2_quality.json `
+  --output tests/evaluation/staged/v5_quality_summary.json
 ```
 
-baseline 版本可通过 tag 检出；当前版本在相同评测集上优于 baseline
-（graphrag 路由子集 Hit@5 0.8333 vs 0.7222，无退化案例）。
+累积报告：
+
+```text
+tests/evaluation/staged/v5.1_vs_v4_quality.json / .md
+tests/evaluation/staged/v5.2_vs_v5.1_quality.json / .md
+tests/evaluation/staged/v5.3_vs_v5.2_quality.json / .md
+tests/evaluation/staged/v5_quality_summary.json / .md
+```
+
+### 5.5 结论与后续
+
+- v5.1 是可回退的 critic 基础设施，单独使用时基本持平；
+- v5.2 通过 selector 把修正限制在“确实更好”的样本上；
+- v5.3 通过证据感知重检索获得最大的质量提升，适合作为当前默认版本；
+- 下一步可以：把 citation accuracy 加入 selector 的显式目标、补充 evidence
+  section 标注、为 retry 设置更细的预算，以及降低 v5.3 的额外延迟。
 
 ---
 
-## 6. 当前限制
+## 6. 归档与版本
+
+```text
+baseline-no-graphrag-v1   归档的无 GraphRAG 版本
+graphrag-routing-v1.1     早期 GraphRAG 路由版本
+v4.0-graphrag             GraphRAG routing 稳定版
+v5.1.0-draft-critic       有界 Draft-Critic 基础设施
+v5.2.0-critic-selector    Draft vs Revised selector
+v5.3.0-evidence-retry     证据感知重检索（当前版本）
+```
+
+各版本可通过 tag 检出；v5 的逐阶段质量报告见
+`tests/evaluation/staged/`。v4 在 GraphRAG 路由子集上 Hit@5 0.8333，
+v5.3 在 118 条生成质量评测上综合分 0.8426（v4 为 0.8063）。
+
+---
+
+## 7. 当前限制
 
 - `data/graphrag` 仍是 heuristic 图，LLM 全量图尚未构建；
 - graph_boost 对复杂对比题会偏向其中一侧，因此显式对比路由回 baseline；
@@ -502,18 +636,25 @@ baseline 版本可通过 tag 检出；当前版本在相同评测集上优于 ba
 - 独立图候选命中率低（0.3333），GraphRAG 的主要价值是给 hybrid 候选重排；
 - 多轮题目前使用 oracle `standalone_question` 评测，RAGChain 还没有真正的多轮 query rewrite；
 - 评测仍以页面级 URL 为主，缺少人工 evidence section 标注；
-- 62+56 条评测集仍偏小，路由 1.0 是规则覆盖而非泛化保证。
+- 62+56 条评测集仍偏小，路由 1.0 是规则覆盖而非泛化保证；
+- v5.3 的 retry 触发率约 66.1%，会增加一次检索 + 生成 + selector 调用；
+- v5.3 的 citation accuracy 比 v5.2 低 0.0424，重检索会改变引用分布；
+- LLM judge 为 0/1 打分，单条变化约 0.0085，118 条规模下仍有噪声；
+- v5.1 单独使用基本持平，critic 的价值主要来自 v5.2 的 selector 和
+  v5.3 的重检索。
 
 后续优先事项：
 
 1. 用 `--mode llm` 构建 100~200 section 试点图，替换 heuristic 图；
 2. 为多跳/跨页题补充 evidence section 标注，增加 section-level recall；
 3. 继续降低 GraphRAG 查询延迟（当前 graph route 额外实体链接 + rerank）；
-4. 在 LLM 图上重新跑 qa_set_v2，确认对比题是否重新适合 graph 路由。
+4. 在 LLM 图上重新跑 qa_set_v2，确认对比题是否重新适合 graph 路由；
+5. 把 citation accuracy 加入 selector/retry 的显式优化目标；
+6. 为 retry 增加预算控制，只对高价值或高风险问题触发。
 
 ---
 
-## 7. 依赖
+## 8. 依赖
 
 - Python 3.12，`uv`
 - `langchain-core` / `langchain-chroma` / `chromadb`
