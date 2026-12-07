@@ -1,0 +1,468 @@
+环境管理：利用uv进行虚拟环境管理（纯python项目，因此不考虑conda）
+
+
+1. 数据爬取
+docscrape爬取langchain文档，输出为markdown文件
+
+
+2. 数据加载与文本块划分(TextChunking)
+需求：md分布在根文件夹下，需要用递归加载，并且要保留langchain md文件的标题层次结构
+使用DirectoryLoader + TextLoader加载文档，并用MarkdownHeaderTextSplitter保留标题层级，在标题边界处划分
+Document对象：存储文档，优势是能保留元数据
+由于MarkdownHeaderTextSplitter有时候会导致chunk过大，所以在内部嵌套RecursiveTextSplitter，将\n作为分隔符，最大token数量设为512，进行进一步切分。
+属性
+page_content：存储文本内容，字符串类型
+Metadata：存储元数据，字典类型
+Path对象：存储数据的路径
+
+核心参数
+PROJDCT_ROOT 根目录
+DOCS_DIR 数据目录
+
+
+3. 向量化(Embedding)
+嵌入模型选择：
+参数在1B及以下（本地训练）
+重点关注Retrieval, rerank, 以及STS这三个指标
+领域：Programming, Encylopaeidc以及written。其中programming最为契合，因为我做的是基于python包官方文档的知识问答，programming领域的嵌入模型天生契合我的主题。
+选择IEITYuan/Yuan-embedding-2.0-en
+reference : 
+https://huggingface.co/IEITYuan/Yuan-embedding-2.0-en
+
+先用Chroma（相较于Faiss，天然适配元数据的预过滤，也是该项目后续要使用的方法）向量库，如果后续不够用考虑替换Milvus（44158的数据量可能也不需要Milvus这种企业级的大数据库）
+
+向量嵌入模型使用cuda进行加速（开发设备有独立显卡，型号为laptop5060）
+
+
+4. 检索优化
+由于langchain以小标题为块切分内容，所以天生适合利用元数据过滤数据，然后进行进一步的检索
+
+5. 查询构筑
+使用langchain架构中的Self_Query Retriever构筑，向LLM清晰传递文档内容以及其元数据，然后每当用户输入一个自然语言查询的时候，自查询检索器调用LLM，将查询分解为两部分：
+(1) 查询字符串：用于进行语义检索
+(2) 元数据过滤器: 从查询中提取出的结构化过滤条件
+
+6. 问答链建设
+RAGResponse类 : 用于定义rag的回复
+RAGChain类 : 用于定义rag的框架
+retriever : 查询重写并执行检索
+answer_chain : 利用LCEL表达式构筑rag链条
+
+7. 问答系统构筑
+基于argparse包解析命令栏参数
+
+
+初版流程构筑完毕，接下来进入评测环节
+所有评测数据系AI生成，但最终参考答案经由开发者审核，出现偏差时，基于开发者对于langchain文档的认知进行纠偏
+采用分层评测的架构
+共 62 条：57 条可回答 + 5 条不可回答
+语言：中文 46 条、英文 16 条
+类型：how_to 19、conceptual 11、factual 7、configuration 3、metadata_filter 15、troubleshooting 2、unanswerable 5
+每条包含字段：id、question、reference_answer、relevant_urls、type、language、answerable、expected_filter、source_title、review_status
+15 条元数据过滤题：7 条按 url 过滤，8 条按 title 过滤
+存在问题：小标题大多数英文短章节名，无法作为有效的过滤元数据，后续考虑在url中提取功能/产品名字作为新增的元数据字段
+
+
+检索评测：评测rag系统返回chunk的性能
+做截断评测，找到最适合返回检索的数量
+计算指标：
+Hit@k：top-k 中至少命中 1 个相关页面的问题比例
+Recall@k：每个问题命中的相关 URL 数 / 标注相关 URL 总数，再平均
+MRR@k：第一个相关页面排名倒数的平均值；k 内没命中记 0
+nDCG@k	：按排名位置折损的相关性得分，再用理想排序归一化
+结果分析：
+1. 命中平均排名为2.46，且只有不到一半的命中排在前10，top-1精度不足
+2. 根据分组分析的结果，how_to类型的问题表现良好，conceptual表现最差。
+3. 元数据过滤题，不经过self-query相比其他普通题，表现较差，后续可以通过self-query的测试结果做进一步的验证
+4. 本项目用了英文的嵌入模型，中文问题的召回表现不及英文
+失败案例：
+5 条完全未命中（rank=None）：q001、q020、q026、q044、q061
+6 条接近命中（rank 6–10）：q004、q005、q016、q038、q052、q057
+问题归因：
+1. q001, q020, q057的主要问题是相关内容被同一主题的不同语言版本或者release界面所挤占
+2. q016, q038部署被其他部署方式界面挤占，q004, q005属于MCP题目，在langchain和langSmith之间相互混淆
+3. q026 q052 q057和q061属于元数据过滤题，普通查询难以处理
+4. q044问deep agents和managed deep agents之间的区别，top结果偏向Mangaed Deep Agents工具页。这个属于向量检索本身的局限性，因为Deep agents这个词占据了查询语句的大部分语义。
+5. q025问的是ToolMessage字段，top是integration页面
+解决方案
+1. 加上rerank解决top-1精度低，以及一半测试案例命中在6-10的问题
+2. 启动self-query测试元数据过滤题
+3. 增加section/Language元数据字段，区分oss-python, oss-javascript以及langsmith
+4. 利用查询翻译，改善中文查询的表现
+5. 启动混合检索，BM25 + 向量检索，改善精确属于的表现
+6. 增加chunk_role元数据字段，判断是正文(content)或者导航型片段(navigation)，检索时直接排除navigation字段
+本次运行的结果存储在tests/evaluation/baseline_retrieval_v1.json中，后续修改完之后再次运行test/test_retriever生成新的测试结果，和基线结果进行对比实验即可
+基于当前版本先进行git上传，方便后续的修改或者回滚
+
+说明：每增加一项改动，立即进行测试，目的是确认每一项改动是否真正优化了检索。
+
+重排序实现
+使用cross-encoder实现重排
+code/model/cross_encoder.py实现模型的实例化
+code/core/retriever.py调用cross-encoder模型，基于相关性得分实现重排序
+cross-encoder模型使用BAAI/bge-reranker-base，轻量级模型部署较快
+第一次召回candidate = 30，最终选择4个排名最高的相关文档
+测试结果：
+advantage
+hit@1和hit@3显著上升，说明重排确实有利于将最相关的文档放置到前列的位置，保证了最相关的检索结果不被淹没在文档中间造成lost-in-middle问题
+q020, q038, q061从原来的未命中/相关文档排名第8，优化为现在的首位命中
+q016直接相关文档从第9升至第2
+q004从第六升到第2
+q005从第七升到第4
+disadvantage
+但我发现有新增了几条失败案例
+主要问题是
+1. 中文查询的返回质量不佳
+2. 部分问题真正包含答案的文档未进入top-30，重排无法生效
+3. 目标文档常常被release界面和changelog界面（版本发布说明以及更新日志）挤占，这类文档很长且包含很多的产品/主题，关键词密度极高。 
+解决方案
+1. BAAI/bge-reranker-base改用bge-reranker-v2-m3，更适合中文查询
+2. 将candidate 从 30调整为50，确保最相关的文档能进入候选
+3. 将changelog/release降重，防止挤占其他文档。为了区分changelog以及release文档，增加元数据字段doc_type，具体规则实现位于src/ingestion/loader._parse_frontmatter函数中，加载完yamlfronter之后基于同类文档的共同特征设定规则，实现不同文档类型的区分并添加到文档元数据中，在之后的chunk切分模块自动继承。在重排模块设立惩罚项，如果chunk元数据有release/changelog标签，则直接扣分。后续考虑加入查询路由检验查询是否和changelog/release相关，并以此作为依据判断是否要执行惩罚项（如果相关，则不执行）
+测试结果
+1. 改用模型之后，中文问题的hit@5从0.77升至0.86，MRR@5从 0.5690 提升到 0.7347。总体表现Hit@5 从 0.8246 提升到 0.9123，Hit@10 从 0.8596 提升到 0.9474，其中英文Hit@5 = 1.0000。但其中q001、q026、q044没有改善（修改前后始终未命中），q010和q057从未命中到进入前10，但依旧未进入top5。q001和q004的问题是被release, quickstart等页面挤占，q026和q057是元数据过滤题可以先不管。q010的问题是多重因素叠加：(1) 检索偏好subgraphs因为其中确实多次提到了关键词"subagents多次调用"，与问题中的"subagents重复请求"匹配度十分高，但确实不是我们需要的文档 (2)  中文跨语言匹配能力弱，将query重写为英文之后，目标也从rank9提升到rank4 (3) python/javascript双版本重复，python/multi-agents页面被同名但隶属于javascripts之下的文档挤占，后续可以考虑添加oss-python/oss-javascript字段进行解决
+2. 将candidate转化为50之后，对比candidate=30的版本，召回指标没有增益。所以还是保留candiate=30，退回更改
+3. 增加惩罚项之后，Hit@5 不变，但 top-1、MRR、nDCG 小幅改善。q001的目标文档从rank5提升到rank4, changelog文档被挤出前五。但是q001的top-5仍然有三个release页面，说明惩罚项对于release界面的约束不足，对changelog起到了一定的约束作用。
+
+剩余失败案例以及对应问题
+1. q010，中文query和英文chunk相关度适配问题，python/JS重复
+2. q026，元数据过滤问题
+3. q044，中文query和英文chunk相关度适配问题
+4. q057，元数据过滤问题
+所以接下来要做的是
+1. 增加python/js的判断字段(基于frontmatter中的url)
+2. 在含有元数据过滤的检索中测试q026和q057的测试表现
+3. 在self-query中增加查询重写功能，翻译原查询
+
+
+self-query评测（包含元数据过滤，由大模型判断）
+基于之前检索评测的问题，已加入Python/JS判断字段，作为元数据过滤的基准之一
+对于self-query的评测拆分为两部分
+1. 问题拆解质量评测
+2. 拆解（过滤）之后的检索效果
+
+第一部分：问题拆解质量评测
+原始查询重写（Self-Query Retriever）
+从五个维度出发进行打分
+忠实性：有没有加入原问题没有的意图、产品或约束
+完整性：关键实体、产品名、版本、代码术语、否定条件是否保留
+检索适配性：是否去掉了口语噪声，变成适合检索的表达
+语言质量：中英文翻译是否准确
+简洁性：是否引入无关扩展
+为了实现原始查询重写的评测，在jsonl评测集中加入以下字段
+1. must_keep_term : 原始查询中的关键字段，必须保留，用覆盖率衡量改写查询的完整性
+2. rewrite_required : 0-1变量，人工判定该问题是否需要重写。用于检测大模型对于是否需要重写的判断能力。
+至于其他指标，均由大模型自行衡量，而本项目负责设计一个结构化的提示词帮助大模型理解他的职责。
+System Prompt：定义角色、评分维度、评分标准、输出 JSON 格式
+User Prompt：填入当前样本的具体信息，让 LLM 针对这一条进行评分
+根据第一轮检索测试的结果，中文query和英文文档的适配度存在问题，所以先对增加查询翻译功能。利用selfqueryretriever框架将提示词以及example作为参数导入即可。测试后发现
+q010: rank 9 -> 7（仍未进 top-5），有一定优化
+q026: 未命中 -> 1，这是因为本体是元数据过滤题
+q044: 未命中 -> 10（进入 top-10，未进 top-5），有一定优化
+q057: rank 8 -> 2，这是因为本体是元数据过滤题
+可以发现，目标页仍受 chunk 召回、Python/JS 双版本和标注粒度影响。
+
+测试结果
+完整测试报告位于tests/evaluation/test_SelfQuery/translate_report.md
+经过测试，发现metadata_filter的子集提升聚到，无失败案例，并且hit@5 = 1
+但是整体的指标均下降，q032/q034/q035/q043这些没必要进行过滤的题被错误过滤。考虑到非元数据过滤问题在self-query的表现较差（LLM无法准确判断哪些题要进行元数据过滤，而那些非必要），接下来添加查询路由
+查询路由v1:
+1. 非元数据过滤题使用普通检索
+2. 元数据过滤题使用self-query
+注意：两个路径均有重排功能
+查询路由基于规则实现，具体信号如下
+URL：匹配 https://docs.langchain.com/...
+标题：中文 《标题》，或英文 doc/page titled "标题"、"标题" page
+JavaScript平台：出现 JavaScript、JS、TypeScript
+Python 平台：仅在 Python 版/版本/文档/docs/documentation 等上下文中触发；Python SDK、Python 3.10 不触发
+doc_type：明确命中 changelog、release notes、troubleshooting/排查/诊断、API reference、quickstart、明确的 tutorial 文档、release policy
+排除条件：exclude/without/不要/排除/仅限/只看 且同时命中已知 metadata 目标
+以上条件命中走self-query路径，没有命中就走普通的检索路径
+
+先检验查询路由的性能
+再qa_set评测集中加入expected_route字段，统计路由准确率和误路由案例
+total: 62
+accuracy: 1.0000
+self_query precision: 1.0000
+self_query recall: 1.0000
+self_query f1: 1.0000
+
+expected self_query, predicted self_query: 19
+expected self_query, predicted default:    0
+expected default, predicted self_query:    0
+expected default, predicted default:       43
+在当前测试集下表现良好，但不确保路由的泛化能力
+
+建立查询路由之后，直接检验查询路由+分路检索对比单self-query和单检索的测试结果
+测试结果如下：
+相较于单self-query和单检索，所有核心指标均上升。保留了self-query对于元数据过滤题的优异表现，所有元数据过滤题全部rank1，其余题目的表现和单检索持平，但仍有三条失败案例
+q001：未命中，在dense embedding阶段就召回失败
+q010：rank 9，排名第一的是javascript平台的同板块内容，所以如果问题进一步精确到python平台，预计可以召回目标chunk
+q044：未命中，没有被向量召回，如果召回可以排到rank2，和问题1一样属于dense embedding阶段的召回问题。
+另外还发现，"build_overview.md"原始数据中包含大量的重复片段，应该是分别隶属于"Python"和"TypeScript"之下的子页，但是内容极其近似。
+由此，我尝试通过以下优化方式解决
+1. 优化检索，使用BM25 + dense向量融合的混合检索，考虑到其他评测题表现较好，权重分别设置为0.3, 0.7，仍然以稠密向量的语义匹配为主
+2. chunk重构：增大candidate到40，不过度膨胀防止噪声过多。现做一遍粗排，选择rerank之后排名在15的chunk，然后做兄弟chunk合并，将同parent_id的兄弟子块合并，再做一次精排rerank，最后返回top chunk。
+测试结果
+1.q044修复
+2. q001和q010仍然师表
+3. 新增q019失败，原因是兄弟块合并之后对语义有稀释作用，最后一次的精排倾向于将正确答案往后排
+调整策略
+1. 最终精排池同时保留合并后的父块和原始命中的chunk
+2. 让reranker自己选择合适的精度（父块或者其中的子块）
+3. 按照URL去重，保留top5
+测试结果后q019的失败修复，保持rank1
+最终的测试结果
+所有指标均高于优化前的版本
+但是q001和q010仍然失败
+q001 : BM25和dense稠密向量检索都没有把答案 chunk 带进候选集，这个属于底层召回问题了，比较难解决
+q010， python目标页仍然没有进入top5，如果按照平台归一化之后的结果应该是rank1
+
+
+
+全量流程：
+数据读取 -> chunk切分 -> 向量化入库  retrievel模块结束
+用户查询 -> 路由分发 router模块结束，分别分发到普通检索模块和self-query模块
+查询重写/元数据过滤 -> 混合检索* + 重排序   self-query模块结束
+直接混合检索* + 重排序  普通检索模块结束
+检索结果 -> 提示词拼凑 -> LLM响应
+
+
+
+回复生成LLM评测
+测试逻辑：直接给LLM喂评测集中人工填写的正确chunk，然后评测LLM的响应，主要由以下几个维度衡量
+1. 正确性：事实、API 名称、参数、版本号、代码、条件是否与参考答案一致
+2. 忠实性：是否出现context中没有的内容
+3. 完整性：是否覆盖参考答案中的关键信息，步骤以及限制条件
+4. 引用准确性：引用的内容是否真实存在，是否能支撑结论
+5. 拒答正确性：分辨问题是否可以被回答的能力
+6. 语言一致性：答案和问题的语言一致
+7. 简洁性：是否有重复或者无关内容
+
+最终评测使用了两种评测模式
+1. gold_answer：只喂给大模型参考答案（通常是某一个doc中一个小标题底下的内容）
+2. gold_docs：喂给大模型参考答案对应的完整文档，检验大模型在噪音中检索正确信息的能力
+gold_answer的表现几乎完美，gold_docs的表现也十分优异，只有两个失败案例
+q052：英文问题但用中文回答
+q034：缺少子 run 场景下 trace_id 可选但推荐使用的补充说，并不是错误只是答的不够好
+基于测试结果，仅对提示词进行修改。新增兜底函数Language_matches()，检验query和回答是否统一语言。如果不是，则对回答进行翻译
+
+
+全链路评测
+主要在correctness和completeness两个指标上扣分
+分析扣分的题目，发现目标页面全部命中，但是最后top 5 context 中没有答案所需的具体步骤、API、参数或限制条件
+q003：文档页命中，但 context 缺少 langchain_core.documents.Document 的构造语法；
+q018：缺少 ALLOWED_DOMAINS 检查逻辑；
+q033：缺少 Annotation Queues 的完整创建步骤；
+q035：缺少 push_prompt 的具体调用；
+q040：缺少 JWT 校验实现；
+q041：缺少 run 生命周期；
+q043：缺少 trace 嵌套的根因和解决方案。
+这些问题模型大多都拒答或者只答了一部分，导致扣分严重
+解决方案：
+返回top5相关文档之后，做多跳处理，解决相关内容不足的问题
+通过构筑结构图，找同doc, 同page或者同Section的关联chunk，解决相关内容不足的问题
+测试结果：
+correctness从0.7097提升至0.9758。completeness从0.6452提升至0.9516
+correctness 提升案例：q001、q003、q005、q010、q011-q016、q018、q019、q021-q023、q025、q027、q030、q031、q033、q035、q038、q040、q042、q043、q053、q057
+completeness 提升案例：q003、q004、q005、q007、q010-q014、q016、q018、q019、q021-q025、q027、q029-q031、q033-q035、q038-q040、q042、q043、q045、q053、q057、q061
+
+剩余失败
+q041：run 生命周期页面没有被召回，结构图无法从错误页面扩展出答案，仍是 correctness=0、completeness=0。
+q001、q010：仍然是 retrieval miss，但生成回答已明显改善；q010 语义上已经能正确回答，只是严格 URL 评测仍失败。
+q028：rank 4，correctness=1、completeness=1，部分步骤仍缺失。
+
+
+======================================================================
+9. GraphRAG 轻量实体图（v3 Baseline，2026-12-07）
+======================================================================
+
+9.1 目标与定位
+- 现有 document_graph.py 是 Page/Section/Chunk 结构图，只做检索后的 context 扩展，不是语义图。
+- GraphRAG 的目标是补充页面级召回：先做实体链接，再从实体图扩展相关 section，把候选注入最终 rerank 池。
+- 不替换 hybrid，不绕过 reranker；GraphRAG 默认关闭，评测通过后再开启。
+
+9.2 选型
+- 不直接依赖 Microsoft GraphRAG 包，避免与 langchain 1.x / pandas 3.x / torch 2.11 的依赖冲突。
+- 采用自建轻量实体图：NetworkX MultiDiGraph + DeepSeek 抽取 + 本地 Chroma 实体向量库。
+- 先做 local search；社区发现和 global search 留到后续阶段。
+
+9.3 离线索引
+Markdown
+  → 沿用 splitter.py 的 doc_id / parent_id / section_index 元数据
+  → sections.py：按 section 合并 chunk，按正文 hash 去重
+  → extractor.py：heuristic 或 LLM 抽取实体/关系
+  → resolver.py：实体归一化、别名合并、关系聚合
+  → graph_store.py：构图并持久化
+  → entity_vector_store.py：实体描述写入本地 Chroma
+
+9.4 section 抽取单元
+- section_id = doc_id::parent_id::section_index，与现有结构图保持一致。
+- 同一 section 内按 chunk_index 排序、按 content_hash 去重后合并。
+- 相同正文在 Python/JavaScript 双版本文档中只抽一次，保留全部物理 section_ids。
+- 每个实体/关系都带 section_ids、chunk_hashes、url、title、标题路径，保证可溯源。
+
+9.5 图 schema
+实体类型：product、api、concept、configuration、task、error、integration、other。
+关系类型：PART_OF、USES、REQUIRES、CONFIGURES、RETURNS、EXTENDS、
+ALTERNATIVE_TO、DEPRECATED_BY、CAUSES、SOLVED_BY、RELATED_TO。
+节点：Entity + Section。
+边：Entity -MENTIONED_IN-> Section；Entity -RELATION_TYPE-> Entity。
+
+9.6 抽取模式
+- heuristic：标题、反引号代码标识符、CamelCase/snake_case、环境变量、CLI flag、
+  产品名词；无 API 成本，用于冷启动和可复现基线。
+- llm：deepseek-chat，严格 JSON，最多 10 实体/12 关系，关系必须带 evidence；
+  支持 response_format、schema 校验、失败重试、JSONL 断点续跑。
+- 当前 data/graphrag 由 heuristic 模式生成；LLM 模式已在 3 个 section 上验证。
+
+9.7 实体归一化
+- normalize_name：大小写、反引号、空白、标点统一，保留代码标识符。
+- compact_name：去掉 _ - . / 和空格，合并 create_agent 与 create agent。
+- 同名跨类型合并，按 mention_count + 类型优先级选择主类型。
+- 别名并查集 + 保守 SequenceMatcher 模糊合并。
+- 关系端点统一映射到实体 ID，聚合 weight、section_ids、evidence。
+
+9.8 本地持久化
+data/graphrag/
+  sections.jsonl
+  extractions_heuristic.jsonl
+  entities.jsonl
+  relations.jsonl
+  graph.pkl
+  manifest.json
+  entity_vector_store/    # Chroma 本地持久化
+主向量库 data/vector_store 和实体向量库 entity_vector_store 都使用 Chroma
+persist_directory，进程重启后直接加载，不重新嵌入。
+
+9.9 在线检索
+- 中文 query：QueryAnalyzer 调一次 DeepSeek，输出英文 query + 显式实体名；
+  英文 query 跳过 LLM。
+- 实体链接：精确/别名匹配 + BM25 + 本地实体向量检索，合并分数，取 top 3~5。
+- 图局部检索：从种子出发 BFS 1~2 跳；关系权重 PART_OF/USES 1.0，
+  RELATED_TO 0.35；每跳衰减 0.65；高度数实体做 hub 惩罚。
+- section 得分取路径最大值，多实体支持加小 bonus；应用 metadata filter。
+- 图候选 Document 带 graph_section、graph_score、graph_seeds、graph_support。
+
+9.10 与 hybrid 融合
+rerank_pool = 原始 coarse 命中 + 兄弟 chunk 合并块 + 结构图扩展块 + GraphRAG 候选
+→ 统一 Cross-Encoder rerank → URL 去重 → top-k。
+GraphRAG 不修改 dense/BM25 排序分数；dense/BM25 完全无命中时，图候选可作为兜底池。
+开关：RAGChain(use_graphrag=True)、build_rag_chain(use_graphrag=True)、
+scripts/chat.py --graphrag；默认关闭。
+
+9.11 当前图规模
+- section：12,811 个去重 / 13,767 个物理
+- 实体：20,173
+- 关系：50,446
+- 图节点：33,940
+- 图边：136,323
+- 实体向量库：20,000 个实体
+
+9.12 评测与限制
+- 先用 62 条 qa_set 做回归，启用 GraphRAG 后 Hit@5/MRR/correctness 不得下降。
+- 新增多跳关系、跨页对比、全局总结、中文实体链接、不可回答题。
+- 记录索引 token、查询 p50/p95、图检索耗时。
+- 当前 heuristic 图质量低于 LLM 图；通用词 run/lifecycle 仍可能链接错误；
+  q001/q010/q041 的页面级召回不能保证被修复；社区发现/global search 尚未实现。
+
+9.13 复现命令
+python scripts/build_graph_index.py --mode heuristic
+python scripts/build_graph_index.py --mode llm --limit-sections 20 --workers 4
+python scripts/build_graph_index.py --mode llm --workers 4
+python tests/test_GraphRAG.py
+python scripts/chat.py --graphrag "LangChain 里 create_agent 和 LangGraph 是什么关系？"
+
+本版本作为后续迭代 Baseline，建议打 tag：baseline-graphrag-v3。
+
+
+======================================================================
+10. GraphRAG 路由与 v2 评测（v3.1，2026-12-07）
+======================================================================
+
+10.1 背景
+- v3.0 的 GraphRAG 是“全量可开启”的补充召回，但没有区分问题类型。
+- 评测发现：GraphRAG 更适合实体明确、关系复杂、答案跨 section/页面的问题；
+  单点事实、UI 步骤、精确值、模糊提问、全局总结和显式对比不适合图 boost。
+- 因此新增 GraphRAG 路由，元数据过滤路由（self_query）完全保持不变。
+
+10.2 路由特征
+core/graph_router.py 使用确定性特征，不调用 LLM：
+- entities：从 data/graphrag/entities.jsonl 读取实体名/别名，与 query 匹配；
+- relation：关系/生命周期/流程/架构/依赖/迁移/接入等；
+- cross_page：跨 section、pipeline、architecture、end-to-end、agent loop 等；
+- comparison：区别/差异/对比/difference/compare/versus；
+- single_fact：默认值/参数/字段/版本号/精确值；
+- ui：点击/按钮/界面/Playground；
+- global_summary：总结/概述/整体/主要主题；
+- vague：这个怎么用/报错了/不会用；
+- code_generation：写示例/实现/完整代码；
+- pricing：价格/计费/配额/限额。
+
+10.3 路由顺序
+1. URL/标题/平台/doc_type/排除条件 → self_query（原逻辑不变）
+2. global/UI/代码生成/价格/单点事实/模糊 → default
+3. 显式对比 → default（图 boost 容易偏向其中一侧）
+4. 实体 + 关系/跨页得分 >= 4 → graphrag
+5. 其他 → default
+
+RouteDecision 增加 reason 和 features，评测可直接查看路由依据。
+
+10.4 图候选融合的迭代
+第一版：GraphRAG section 候选独立加入 rerank 池。
+- 问题：独立图候选噪声大，27 条图路由中只有 2 条命中目标 URL。
+
+第二版：图实体支持分给 hybrid 候选重排。
+- GraphLocalRetriever.annotate_documents：
+  - 图实体支持分；
+  - 页面标题与 query 实体精确匹配加分；
+  - 中文且未显式问 JavaScript 时 Python 页面小幅加分；
+- select_documents 选出 graph_selected 候选进入最终 rerank 池；
+- 最终 reranker 分数 = cross_encoder_score - doc_type_penalty
+  + 0.35 * graph_boost；
+- 独立图候选只保留 4 条，主要收益来自 graph_boost + graph_selected。
+
+10.5 评测集 v2
+- tests/evaluation/qa_set_v2.jsonl：118 条 = 旧 62 + 新 56。
+- 新覆盖：LangGraph core、API reference、integrations、migration/versioning、
+  troubleshooting、self-hosted、global summary、multi-hop、comparison、
+  UI、单点事实、模糊、多轮、近域不可回答、代码生成、价格、doc_type/
+  exclusion/platform filter。
+- 多轮上下文题 7 条，字段：conversation_id、turn_index、is_follow_up、
+  conversation_context、standalone_question；standalone_question 用于
+  oracle-rewrite 检索评测，RAGChain 尚未实现真正的多轮 query rewrite。
+- review_status 已删除：当前评测数据已完成审核。
+- 新旧字段对齐：question_type、doc_area、answer_scope、graph_required、
+  evidence_sections、difficulty、conversation_context、conversation_id、
+  turn_index、is_follow_up、standalone_question、
+  expected_clarification、expected_refusal_reason、evaluation_focus、
+  legacy_expected_router、route_reason。
+- 分布：default 75 / graphrag 18 / self_query 25；路由准确率 1.0000
+  （规则覆盖验证，不代表泛化）。
+
+10.6 Baseline 对比结果（graphrag 子集 18 条）
+设置：candidate_k=50，coarse_k=6，final_k=5，
+graph_candidate_k=4，graph_boost_k=10，graph_boost_weight=0.35。
+
+| 指标 | Baseline | GraphRAG | Delta |
+|---|---:|---:|---:|
+| Hit@5 | 0.7222 | 0.8333 | +0.1111 |
+| MRR@5 | 0.4370 | 0.5481 | +0.1111 |
+| Recall@5 | 0.4491 | 0.5046 | +0.0556 |
+| nDCG@5 | 0.3672 | 0.4261 | +0.0589 |
+
+提升：q001、q073；退化：无；18 条 top5 均变化。
+其余 100 条 default/self_query 与 baseline 完全一致。
+新增多轮 q114/q115 仍未命中目标页面，暴露多轮 query rewrite 缺口。
+
+一键检索回归脚本：
+python tests/test_RetrievalEval.py --mode both
+默认生产参数 candidate_k=50，coarse_k=20；复现上面的对比可用 --coarse-k 6。
+
+10.7 归档与结论
+- baseline-no-graphrag-v1：不含 GraphRAG 的归档版本；
+- graphrag-routing-v1：初版 GraphRAG 路由版本；
+- graphrag-routing-v1.1：当前版本（118 条评测集 + 7 条多轮题 + 删除 review_status）。
+- GraphRAG 子集优于 baseline，停止迭代，保留当前版本。
+- 仍需注意：当前 data/graphrag 是 heuristic 图；显式对比路由回 baseline；
+  q010 仍失败；独立图候选命中率仅 0.3333；多轮题仍使用 oracle rewrite。

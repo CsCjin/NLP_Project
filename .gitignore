@@ -1,0 +1,51 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.ipynb_checkpoints/
+
+# Virtual environments
+.venv
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# IDE and OS files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Logs and temporary files
+*.log
+*.tmp
+
+# Data and local-only files
+langchain_docs/
+resource/
+rank_of_embedding.png
+路线.txt
+回归测试执行.txt
+data/
+
+# Generated vector store and caches
+data/vector_store/
+data/vector_store_v2/
+data/vector_store_v1_backup/
+data/cache/
+data/graphrag/
+data/graphrag_*/
+
+# Generated evaluation artifacts
+tests/evaluation/test_retrieval/retrieval_report.json
+tests/evaluation/*.partial.jsonl

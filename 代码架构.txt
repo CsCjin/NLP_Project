@@ -1,0 +1,151 @@
+D:\NLP_project/
+├── langchain_docs/                 # 1,733 篇 LangChain/LangSmith Markdown 文档
+├── data/
+│   ├── vector_store/               # Chroma 主向量库（42,650 去重 chunk，不提交 Git）
+│   ├── vector_store_v1_backup/     # 旧索引备份（不提交 Git）
+│   ├── cache/
+│   │   ├── chunk_catalog.pkl       # 去重 catalog + BM25 缓存（不提交 Git）
+│   │   └── index_manifest.json     # 主索引构建清单
+│   └── graphrag/                   # GraphRAG 本地持久化目录（不提交 Git）
+│       ├── sections.jsonl          # section units + 物理 section 映射
+│       ├── extractions_heuristic.jsonl
+│       ├── extractions_llm.jsonl   # LLM 抽取 checkpoint（如果使用 llm 模式）
+│       ├── entities.jsonl          # 归一化实体
+│       ├── relations.jsonl         # 归一化关系
+│       ├── graph.pkl               # NetworkX MultiDiGraph
+│       ├── manifest.json           # 图版本、统计、source fingerprint
+│       └── entity_vector_store/    # Chroma 实体向量库（本地持久化）
+│
+├── src/my_rag/
+│   ├── config.py                   # PROJECT_ROOT / DOCS_DIR / VECTOR_STORE_DIR / GRAPHRAG_DIR
+│   ├── cli.py                      # 主向量库命令行入口
+│   ├── pipeline.py                 # 加载 → 去重 → 嵌入 → Chroma → catalog/BM25 cache
+│   │
+│   ├── ingestion/
+│   │   ├── loader.py               # DirectoryLoader/TextLoader、frontmatter、doc_type/platform
+│   │   └── splitter.py             # MarkdownHeaderTextSplitter + RecursiveCharacterTextSplitter
+│   │                               # 增加 doc_id/parent_id/section_index/chunk_index/content_hash
+│   │
+│   ├── model/
+│   │   ├── embedding.py            # IEITYuan/Yuan-embedding-2.0-en（CUDA）
+│   │   ├── llm.py                  # DeepSeek Chat
+│   │   └── reranker.py             # BAAI/bge-reranker-v2-m3 + doc_type 惩罚 + graph_boost
+│   │
+│   ├── core/
+│   │   ├── vector_store.py         # Chroma 建库/加载（本地 persist_directory）
+│   │   ├── retriever.py            # 普通检索、Self-query、allowed_fields
+│   │   ├── router.py               # 元数据过滤路由 + GraphRAG 路由入口（self_query 不变）
+│   │   ├── graph_router.py         # 实体/关系/跨页/对比/单点事实等图路由特征
+│   │   ├── chunk_catalog.py        # 去重 catalog、BM25、兄弟 chunk 合并、缓存
+│   │   ├── hybrid.py               # BM25 + dense 融合、两阶段 rerank、graph_selected/boost
+│   │   ├── document_graph.py       # Page/Section/Chunk 结构图与 context 扩展
+│   │   └── rag_chain.py            # 生产 RAGChain：router + hybrid + GraphRAG + 图扩展 + LLM
+│   │
+│   └── graphrag/                   # 自建轻量 GraphRAG
+│       ├── schema.py               # 实体/关系类型、SectionUnit、归一化工具
+│       ├── sections.py             # section 抽取单元、去重、chunk 溯源、SectionIndex
+│       ├── prompts.py              # LLM 抽取 / query 分析 prompt
+│       ├── extractor.py            # HeuristicExtractor / LLMExtractor + checkpoint
+│       ├── resolver.py             # 实体归一化、别名合并、关系聚合
+│       ├── graph_store.py          # NetworkX MultiDiGraph + JSONL/pickle/manifest
+│       ├── entity_vector_store.py  # 本地 Chroma 实体向量库
+│       ├── linker.py               # query → 实体种子、query expansion
+│       ├── local_search.py         # 图邻域、graph_boost、graph_selected
+│       └── service.py              # build_graph_retriever / graphrag_available
+│
+├── scripts/
+│   ├── build_index.py              # 主向量库建库入口
+│   ├── rebuild_index_v2.py         # 重建带 parent metadata 的索引 + BM25 cache
+│   ├── build_graph_index.py        # GraphRAG 离线索引构建
+│   ├── build_eval_set_v2.py        # 旧 62 条 + 新 56 条 → qa_set_v2.jsonl
+│   └── chat.py                     # 终端问答入口（默认自动启用 GraphRAG）
+│
+├── tests/
+│   ├── test_GraphRAG.py            # GraphRAG 离线单元检查（无 LLM/GPU）
+│   ├── test_GraphRAG_Router.py     # qa_set_v2 路由评测
+│   ├── test_GraphRAG_Retrieval.py  # baseline vs GraphRAG 检索对比
+│   ├── test_RetrievalEval.py       # 一键检索回归（current/baseline/both）
+│   ├── test_retriever.py           # 纯向量/rerank 检索评测
+│   ├── test_SelfQuery.py           # Self-query 改写、filter、检索评测
+│   ├── test_RouterQuery.py         # Router v1 检索评测（旧 62 条，enable_graph=False）
+│   ├── test_RouterQuery_v2.py      # Hybrid + chunk 重构评测
+│   ├── test_AnswerGeneration.py    # 生成质量 7 维评测
+│   ├── test_FinalPipeline.py       # RAGChain 端到端评测
+│   └── evaluation/
+│       ├── qa_set.jsonl            # 旧 62 条历史基线
+│       ├── qa_set_v2.jsonl         # 统一 118 条评测集（含 7 条多轮）
+│       ├── title_catalog.json      # title 元数据目录
+│       ├── test_retrieval/
+│       ├── test_SelfQuery/
+│       ├── test_router/
+│       ├── test_generation/
+│       ├── final_test/
+│       └── test_graphrag/
+│           ├── router_v3_report.json / .md
+│           └── retrieval_comparison.json / .md
+│
+├── .env                            # DeepSeek API Key（不提交 Git）
+├── .gitignore                      # 忽略 .env、.venv、data/ 等
+├── pyproject.toml                  # uv 依赖声明
+├── uv.lock
+├── README.md                       # 当前版本架构、GraphRAG 路由与评测结果
+├── router-optimization.md
+├── 技术文档.txt                    # 历史实验笔记 + GraphRAG 路由/评测技术要点
+└── 代码架构.txt                    # 本文件
+
+当前离线索引：
+  Markdown 1,733 篇
+  → 42,650 个去重 chunk
+  → Chroma 主向量库 + chunk_catalog/BM25 cache
+  → GraphRAG：
+      12,811 个去重 section / 13,767 个物理 section
+      20,173 个实体 / 50,446 条关系
+      33,940 个图节点 / 136,323 条边
+      20,000 个实体写入本地 Chroma 实体向量库
+
+当前在线流程：
+  用户问题
+    → core/router.py：元数据路由（URL/标题/平台/doc_type/排除，保持不变）
+        └─ self_query：Self-query 翻译 + allowed_fields
+    → core/graph_router.py：GraphRAG 路由特征
+        ├─ global/UI/单点事实/代码生成/价格/模糊 → default
+        ├─ 显式对比 → default（评测显示图 boost 易偏向一侧）
+        └─ 实体 + 关系/跨页得分足够 → graphrag
+    → graphrag 分支
+        → graphrag/linker.py：query → 实体种子
+        → graphrag/local_search.py：
+             - 图邻域 → section 候选
+             - graph_boost：给 hybrid 候选打图实体支持分
+             - graph_selected：选出图支持候选
+    → core/hybrid.py：BM25 0.3 + dense 0.7
+    → 粗排 rerank
+    → core/chunk_catalog.py：兄弟 chunk 合并
+    → 最终 rerank 池 = 原始 chunk + 合并父块 + 结构图扩展
+                     + graph_selected + GraphRAG 候选
+    → 最终 rerank（含 0.35 * graph_boost）→ 按 URL 去重，返回 top-k
+    → core/document_graph.py：结构图 context 扩展 + context rerank top 8
+    → core/rag_chain.py：Prompt + DeepSeek + 语言一致性保护
+
+GraphRAG 开关：
+  库默认 RAGChain(use_graphrag=False)；
+  scripts/chat.py 默认自动检测 data/graphrag 并启用；
+  --graphrag 强制开启，--no-graphrag 强制关闭；
+  图候选/boost 只进入 rerank 池，不替换 hybrid，也不绕过 reranker。
+
+评测集 v2：
+  118 条 = 旧 62 条 + 新 56 条（其中多轮上下文题 7 条）
+  default 75 / graphrag 18 / self_query 25
+  路由准确率 1.0000（规则覆盖验证）
+  graphrag 子集检索：
+    Hit@5   0.7222 → 0.8333
+    MRR@5   0.4370 → 0.5481
+    Recall@5 0.4491 → 0.5046
+    nDCG@5  0.3672 → 0.4261
+    无退化案例
+  多轮题使用 standalone_question 做 oracle-rewrite 评测；
+  RAGChain 尚未实现真正的多轮 query rewrite。
+
+版本归档：
+  baseline-no-graphrag-v1   不含 GraphRAG 的归档版本
+  graphrag-routing-v1       初版 GraphRAG 路由版本
+  graphrag-routing-v1.1     当前版本（118 条评测集 + 7 条多轮题）
