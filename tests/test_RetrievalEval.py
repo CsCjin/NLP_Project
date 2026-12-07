@@ -89,6 +89,9 @@ def main() -> None:
         cases = cases[: args.limit]
 
     catalog = build_chunk_catalog()
+    if not hasattr(catalog, "bm25"):
+        print("Rebuilding catalog with BM25 for v2", flush=True)
+        catalog = build_chunk_catalog(force_rebuild=True)
     embeddings = get_embedding_model()
     vector_store = load_vector_store(VECTOR_STORE_DIR, embeddings)
     final_k = max(args.k)
