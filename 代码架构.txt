@@ -1,4 +1,6 @@
 D:\NLP_project/
+当前版本：v6.3-citation-retry
+质量评测：118 条，综合分 0.8535（v5.3 为 0.8426）
 ├── langchain_docs/                 # 1,733 篇 LangChain/LangSmith Markdown 文档
 ├── data/
 │   ├── vector_store/               # Chroma 主向量库（42,650 去重 chunk，不提交 Git）
@@ -28,7 +30,7 @@ D:\NLP_project/
 │   │
 │   ├── model/
 │   │   ├── embedding.py            # IEITYuan/Yuan-embedding-2.0-en（CUDA）
-│   │   ├── llm.py                  # DeepSeek Chat
+│   │   ├── llm.py                  # DeepSeek Chat（temperature=0, timeout=120, max_retries=2）
 │   │   └── reranker.py             # BAAI/bge-reranker-v2-m3 + doc_type 惩罚 + graph_boost
 │   │
 │   ├── core/
@@ -39,7 +41,10 @@ D:\NLP_project/
 │   │   ├── chunk_catalog.py        # 去重 catalog、BM25、兄弟 chunk 合并、缓存
 │   │   ├── hybrid.py               # BM25 + dense 融合、两阶段 rerank、graph_selected/boost
 │   │   ├── document_graph.py       # Page/Section/Chunk 结构图与 context 扩展
-│   │   └── rag_chain.py            # 生产 RAGChain：router + hybrid + GraphRAG + 图扩展 + LLM
+│   │   ├── draft_critic.py         # 有界 Draft-Critic-Reviser + selector
+│   │   ├── citation_repair.py       # claim 级引用审计/修复 + citation map + retry 判定
+│   │   └── rag_chain.py             # 生产 RAGChain：router + hybrid + GraphRAG
+│   │                                # + critic + retrieval retry + citation repair/retry
 │   │
 │   └── graphrag/                   # 自建轻量 GraphRAG
 │       ├── schema.py               # 实体/关系类型、SectionUnit、归一化工具
@@ -58,7 +63,7 @@ D:\NLP_project/
 │   ├── rebuild_index_v2.py         # 重建带 parent metadata 的索引 + BM25 cache
 │   ├── build_graph_index.py        # GraphRAG 离线索引构建
 │   ├── build_eval_set_v2.py        # 旧 62 条 + 新 56 条 → qa_set_v2.jsonl
-│   └── chat.py                     # 终端问答入口（默认自动启用 GraphRAG）
+│   └── chat.py                     # 终端问答入口（GraphRAG 自动检测；citation repair/retry 开关）
 │
 ├── tests/
 │   ├── test_GraphRAG.py            # GraphRAG 离线单元检查（无 LLM/GPU）
@@ -70,11 +75,25 @@ D:\NLP_project/
 │   ├── test_RouterQuery.py         # Router v1 检索评测（旧 62 条，enable_graph=False）
 │   ├── test_RouterQuery_v2.py      # Hybrid + chunk 重构评测
 │   ├── test_AnswerGeneration.py    # 生成质量 7 维评测
+│   ├── test_AnswerQualityEval.py   # 最终答案质量评测（baseline/current + DeepSeek judge）
+│   ├── test_DraftCritic.py         # critic 规则/选择器离线单测
+│   ├── test_CitationRepair.py      # citation audit/repair 离线单测
+│   ├── audit_citations.py         # claim 级 citation precision/recall/F1 审计
+│   ├── judge_citation_repair.py   # 同一答案修复前后的 paired judge
+│   ├── replay_citation_repair.py  # 固定答案重放 citation repair
+│   ├── make_quality_report.py      # 单阶段质量对比报告
+│   ├── make_quality_summary.py     # 累积质量汇总
+│   ├── make_stage_report.py        # 单阶段检索对比报告
 │   ├── test_FinalPipeline.py       # RAGChain 端到端评测
 │   └── evaluation/
 │       ├── qa_set.jsonl            # 旧 62 条历史基线
 │       ├── qa_set_v2.jsonl         # 统一 118 条评测集（含 7 条多轮）
 │       ├── title_catalog.json      # title 元数据目录
+│       ├── staged/                 # 逐阶段累积报告（v2→v6.3）
+│       │   ├── v*_vs_v*_retrieval.json / .md
+│       │   ├── v*_vs_v*_quality.json / .md
+│       │   ├── v*_vs_v*_citation.json / .md
+│       │   └── v*_vs_v*_paired.json / .md
 │       ├── test_retrieval/
 │       ├── test_SelfQuery/
 │       ├── test_router/
@@ -88,7 +107,7 @@ D:\NLP_project/
 ├── .gitignore                      # 忽略 .env、.venv、data/ 等
 ├── pyproject.toml                  # uv 依赖声明
 ├── uv.lock
-├── README.md                       # 当前版本架构、GraphRAG 路由与评测结果
+├── README.md                       # 当前版本架构、GraphRAG、Draft-Critic、Citation Repair 与评测结果
 ├── router-optimization.md
 ├── 技术文档.txt                    # 历史实验笔记 + GraphRAG 路由/评测技术要点
 └── 代码架构.txt                    # 本文件
@@ -124,13 +143,40 @@ D:\NLP_project/
                      + graph_selected + GraphRAG 候选
     → 最终 rerank（含 0.35 * graph_boost）→ 按 URL 去重，返回 top-k
     → core/document_graph.py：结构图 context 扩展 + context rerank top 8
-    → core/rag_chain.py：Prompt + DeepSeek + 语言一致性保护
+    → core/rag_chain.py：Prompt + DeepSeek
+    → core/draft_critic.py：规则/LLM critic → 最多 1 轮修订 → selector
+    → v5.3：critique 缺证据时补充检索一次 → 再生成/选择
+    → core/citation_repair.py：claim 级引用审计 → 保守修复
+    → v6.3：unsupported claim + 非 GraphRAG → 引用感知重检索一次
+    → 语言一致性保护 → RAGResponse
 
 GraphRAG 开关：
   库默认 RAGChain(use_graphrag=False)；
   scripts/chat.py 默认自动检测 data/graphrag 并启用；
   --graphrag 强制开启，--no-graphrag 强制关闭；
   图候选/boost 只进入 rerank 池，不替换 hybrid，也不绕过 reranker。
+
+v5/v6 生成阶段开关：
+  use_critic / critic_max_rounds / critic_trigger / critic_selector
+  use_retrieval_retry
+  use_citation_repair / citation_repair_max_edits
+  use_citation_retry（v6.3；GraphRAG 路由不做 citation retry）
+
+v5/v6 质量迭代：
+  v5.1  有界 Draft-Critic：规则 + LLM critic，最多 1 轮修订
+  v5.2  Draft vs Revised selector：避免低质量修订覆盖初稿
+  v5.3  证据感知重检索：critique missing_evidence → 补充检索一次
+  v6.1  claim 级引用审计 + 保守修复：无效 ID、高置信度缺失引用
+  v6.2  LLM claim-citation verifier：评测后回退，不进入默认路径
+  v6.3  引用感知重检索：修复后仍有 unsupported claim → 补充检索一次
+
+Citation Repair 设计：
+  - citation map：最终 context 的 [S#] → Document（URL/title/doc_id/content_hash）
+  - claim 切分：跳过 ``` 代码块、URL、命令行
+  - 规则支持分：数字、非通用 API 名、引文精确匹配 + IDF token/bigram 覆盖
+  - 修复动作：keep / replace / add / remove；不改写事实
+  - 失败保护：修复后引用 ID 必须有效，否则回退原答案
+  - v6.3 retry：最多 1 次；用 citation F1 / unsupported rate 比较新旧答案
 
 评测集 v2：
   118 条 = 旧 62 条 + 新 56 条（其中多轮上下文题 7 条）
@@ -145,7 +191,41 @@ GraphRAG 开关：
   多轮题使用 standalone_question 做 oracle-rewrite 评测；
   RAGChain 尚未实现真正的多轮 query rewrite。
 
+质量评测（v5/v6）：
+  candidate_k=10, coarse_k=5
+  结构图 context 扩展默认关闭（use_graph=False）
+  baseline = use_critic=False，即 v4 生成路径
+  118 条，DeepSeek judge 7 维 0/1
+  v5.3 综合 0.8426
+  v6.1 综合 0.8390；citation F1 0.6985
+  v6.3 综合 0.8535；citation F1 0.7430；retry 触发 38.1% / 采用 15.3%
+
 版本归档：
   baseline-no-graphrag-v1   不含 GraphRAG 的归档版本
   graphrag-routing-v1       初版 GraphRAG 路由版本
-  graphrag-routing-v1.1     当前版本（118 条评测集 + 7 条多轮题）
+  graphrag-routing-v1.1     早期 GraphRAG 路由版本
+  v4.0-graphrag             GraphRAG routing 稳定版
+  v5.1.0-draft-critic       有界 Draft-Critic 基础设施
+  v5.2.0-critic-selector    Draft vs Revised selector
+  v5.3.0-evidence-retry     证据感知重检索
+  v6.1.0-citation-repair    Claim 级引用审计 + 保守修复
+  v6.3.0-citation-retry     引用感知重检索（当前版本）
+  v6.2                      LLM citation verifier（评测后回退，未推送 tag）
+
+逐阶段累积报告：
+  tests/evaluation/staged/
+    v2_vs_v1_retrieval.json / .md
+    v3_vs_v2_retrieval.json / .md
+    v4_vs_v3_retrieval.json / .md
+    v5.1_vs_v4_quality.json / .md
+    v5.2_vs_v5.1_quality.json / .md
+    v5.3_vs_v5.2_quality.json / .md
+    v5_quality_summary.json / .md
+    v6.1_vs_v5.3_quality.json / .md
+    v6.1_vs_v5.3_citation.json / .md
+    v6.1_vs_v5.3_paired.json / .md
+    v6.2_reverted_vs_v6.1_*.json / .md
+    v6.3_vs_v6.1_quality.json / .md
+    v6.3_vs_v6.1_citation.json / .md
+    v6.3_vs_v6.1_paired.json / .md
+  raw data/staged/*.json 为本地未提交产物。

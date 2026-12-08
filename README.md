@@ -1,9 +1,9 @@
-# My RAG：LangChain 文档智能问答（GraphRAG + Draft-Critic）
+# My RAG：LangChain 文档智能问答（GraphRAG + Draft-Critic + Citation Repair）
 
-> 版本：`v5.3-evidence-retry`  
+> 版本：`v6.3-citation-retry`  
 > 质量评测日期：2026-12-08  
-> 当前版本 tag：`v5.3.0-evidence-retry`  
-> 上一稳定版本 tag：`v4.0-graphrag`
+> 当前版本 tag：`v6.3.0-citation-retry`  
+> 上一稳定版本 tag：`v5.3.0-evidence-retry`
 
 本仓库是一个基于 LangChain 官方文档的 RAG 问答系统。当前版本在原有
 Router → Hybrid → Rerank → 结构图扩展 → LLM 的链路上，新增了：
@@ -24,6 +24,15 @@ v5 进一步在生成阶段加入：
   选择证据更可靠的一份；
 - **证据感知重检索**（v5.3）：当 critique 指出 `missing_evidence` 或
   `unsupported_claims` 时，用缺失项做一次补充检索，再生成并选择。
+
+v6 进一步加入 Citation Repair：
+
+- **v6.1 Claim 级引用审计 + 保守修复**：核对 `[S#]` 是否存在、claim 与来源
+  的数字/API 名/引文是否匹配；只做高置信度的补引用和无效 ID 修复；
+- **v6.2 LLM 引用校验**：逐 claim 判断 supported/partial/unsupported/
+  contradicted；在 118 条评测中未带来稳定收益，已回退；
+- **v6.3 引用感知重检索**：当修复后仍有 unsupported claim 时，补充检索一次，
+  重新生成并比较 citation F1，再决定是否采用。
 
 当前 GraphRAG 路由子集（18 条）的检索结果：
 
@@ -124,7 +133,8 @@ src/my_rag/
 │   ├── hybrid.py             # BM25 + dense 融合、两阶段 rerank、图候选融合
 │   ├── document_graph.py     # Page/Section/Chunk 结构图与 context 扩展
 │   ├── draft_critic.py       # 有界 Draft-Critic-Reviser + selector
-│   └── rag_chain.py          # 生产 RAGChain（critic / retry 开关）
+│   ├── citation_repair.py    # claim 级引用审计、规则/LLM 修复、citation map
+│   └── rag_chain.py          # 生产 RAGChain（critic / retry / citation repair 开关）
 └── graphrag/
     ├── schema.py             # 实体/关系类型、SectionUnit、归一化工具
     ├── sections.py           # section 抽取单元、去重、chunk 溯源、SectionIndex
@@ -156,6 +166,10 @@ tests/
 ├── test_AnswerGeneration.py
 ├── test_AnswerQualityEval.py  # 最终答案质量评测（baseline/current + judge）
 ├── test_DraftCritic.py        # critic 规则/选择器离线单测
+├── test_CitationRepair.py     # citation audit/repair 离线单测
+├── audit_citations.py        # claim 级引用审计报告
+├── judge_citation_repair.py  # 引用修复前后 paired judge
+├── replay_citation_repair.py # 用固定答案重放 citation repair
 ├── make_quality_report.py     # 单阶段质量对比报告
 ├── make_quality_summary.py    # 累积质量汇总
 ├── make_stage_report.py       # 单阶段检索对比报告
@@ -605,13 +619,127 @@ tests/evaluation/staged/v5_quality_summary.json / .md
 
 - v5.1 是可回退的 critic 基础设施，单独使用时基本持平；
 - v5.2 通过 selector 把修正限制在“确实更好”的样本上；
-- v5.3 通过证据感知重检索获得最大的质量提升，适合作为当前默认版本；
+- v5.3 通过证据感知重检索获得 v5 系列最大的质量提升，是 v6 之前的稳定版本；
 - 下一步可以：把 citation accuracy 加入 selector 的显式目标、补充 evidence
   section 标注、为 retry 设置更细的预算，以及降低 v5.3 的额外延迟。
 
 ---
 
-## 6. 归档与版本
+## 6. v6：Citation Repair
+
+### 6.1 三阶段设计
+
+| 版本 | 改动 | 结果 |
+|---|---|---|
+| v6.1 | claim 级引用审计 + 保守确定性修复：只修无效 ID、补高置信度缺失引用，不改写事实 | 规则 citation F1 `0.6985`，paired judge 基本持平 |
+| v6.2 | LLM 逐 claim 校验 supported/partial/unsupported/contradicted | 118 条上未带来稳定收益，已回退 |
+| v6.3 | 修复后仍有 unsupported claim 时，做一次引用感知重检索并重新生成 | 综合分 `0.8535`，当前最佳 |
+
+v6.1 的边界：
+
+- 不删除、不替换“看起来有争议但规则支持”的已有引用；
+- 只在数字、非通用 API 名、引文等强信号匹配时补引用；
+- 代码块、URL、命令保持原样；
+- 修复后重新检查引用 ID，失败回退原答案。
+
+v6.3 的触发条件：
+
+- `citation_repair` 报告仍有 unsupported claim；
+- 只对非 GraphRAG 路由做补充检索，避免图检索长尾卡住；
+- 补充检索后重新生成，用 citation F1 / unsupported rate 比较新旧答案；
+- 最多 1 次，不循环。
+
+### 6.2 结果
+
+| 版本 | Correctness | Faithfulness | Completeness | Citation | Refusal | Language | Conciseness | 综合 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| v5.3 | 0.6186 | 0.9915 | 0.6017 | 0.9407 | 0.8136 | 1.0000 | 0.9322 | 0.8426 |
+| v6.1 | 0.5847 | 1.0000 | 0.5678 | 0.9576 | 0.7966 | 1.0000 | 0.9661 | 0.8390 |
+| v6.2（回退） | 0.5847 | 1.0000 | 0.5678 | 0.9576 | 0.7966 | 1.0000 | 0.9576 | 0.8378 |
+| v6.3 | 0.6186 | 1.0000 | 0.6017 | 0.9661 | 0.8051 | 1.0000 | 0.9831 | **0.8535** |
+
+关键结论：
+
+- v6.1 vs v5.3：综合分 `-0.0036`，citation accuracy `+0.0169`，
+  conciseness `+0.0339`；paired judge 显示修复本身基本持平，作为
+  Citation Repair 基础设施保留。
+- v6.2 vs v6.1：paired judge 的 citation accuracy、correctness、
+  completeness、conciseness 均未提升（部分 `-0.0085`），因此不推送，
+  代码回退到 v6.1。
+- v6.3 vs v6.1：correctness/completeness `+0.0339`，citation accuracy
+  `+0.0085`，conciseness `+0.0169`，综合分 `+0.0145`；citation retry
+  触发率 `38.1%`，采用率 `15.3%`。
+- v6.3 vs v5.3：综合分 `+0.0109`，citation accuracy `+0.0254`，
+  conciseness `+0.0508`，correctness/completeness 持平。
+
+Citation 专项（v6.3 vs v6.1，claim 级规则审计）：
+
+| 指标 | v6.1 | v6.3 | Delta |
+|---|---:|---:|---:|
+| Citation precision | 0.7108 | **0.7597** | +0.0488 |
+| Citation recall | 0.6867 | **0.7271** | +0.0404 |
+| Citation F1 | 0.6985 | **0.7430** | +0.0445 |
+| Unsupported claim rate | 0.1299 | **0.0899** | -0.0400 |
+
+- 修复 36 条答案、44 处引用编辑，规则审计回归 0 条。
+- paired judge 显示 citation repair 本身约 `-0.0085`（1 条损失），
+  v6.3 的整体收益主要来自 citation-aware retry。
+
+### 6.3 复现
+
+```powershell
+# v6.1：保守引用修复
+python tests/test_AnswerQualityEval.py --mode current --restart --workers 4 `
+  --candidate-k 10 --coarse-k 5 --critic-selector --retrieval-retry `
+  --citation-repair --report data/staged/v6.1_quality.json
+
+# v6.3：引用感知重检索
+python tests/test_AnswerQualityEval.py --mode current --restart --workers 4 `
+  --candidate-k 10 --coarse-k 5 --critic-selector --retrieval-retry `
+  --citation-repair --citation-retry `
+  --report data/staged/v6.3_quality.json
+
+# claim 级引用审计
+python tests/audit_citations.py `
+  --report data/staged/v6.3_quality.json `
+  --baseline-report data/staged/v6.1c_quality.json `
+  --name v6.3_vs_v6.1_citation `
+  --output tests/evaluation/staged/v6.3_vs_v6.1_citation.json
+
+# 修复前后 paired judge
+python tests/judge_citation_repair.py `
+  --report data/staged/v6.3_quality.json `
+  --output data/staged/v6.3_paired.json --workers 4
+```
+
+累积报告：
+
+```text
+tests/evaluation/staged/v6.1_vs_v5.3_quality.json / .md
+tests/evaluation/staged/v6.1_vs_v5.3_citation.json / .md
+tests/evaluation/staged/v6.1_vs_v5.3_paired.json / .md
+tests/evaluation/staged/v6.2_reverted_vs_v6.1_quality.json / .md
+tests/evaluation/staged/v6.2_reverted_vs_v6.1_citation.json / .md
+tests/evaluation/staged/v6.2_reverted_vs_v6.1_paired.json / .md
+tests/evaluation/staged/v6.3_vs_v6.1_quality.json / .md
+tests/evaluation/staged/v6.3_vs_v6.1_citation.json / .md
+tests/evaluation/staged/v6.3_vs_v6.1_paired.json / .md
+```
+
+### 6.4 结论与限制
+
+- v6.3 是当前最佳版本：主指标不低于 v5.3，引用准确性和简洁性更高；
+- v6.2 的 LLM verifier 在这套 118 条数据上容易过度补引用/替换引用，
+  暂时回退，后续可改为“只审核、不改写”或引入人工标注的 claim-citation
+  gold set 再训练/校准；
+- v6.3 的 retry 在 18 条被采用样本上 correctness/completeness 提升
+  约 0.1111，但 refusal 下降约 0.1111，样本较小，需要更多数据确认；
+- citation repair 目前是规则驱动，跨语言改写和长段落 claim 仍可能误判；
+- GraphRAG 路由暂不做 citation retry，避免图检索长尾卡住。
+
+---
+
+## 7. 归档与版本
 
 ```text
 baseline-no-graphrag-v1   归档的无 GraphRAG 版本
@@ -619,16 +747,20 @@ graphrag-routing-v1.1     早期 GraphRAG 路由版本
 v4.0-graphrag             GraphRAG routing 稳定版
 v5.1.0-draft-critic       有界 Draft-Critic 基础设施
 v5.2.0-critic-selector    Draft vs Revised selector
-v5.3.0-evidence-retry     证据感知重检索（当前版本）
+v5.3.0-evidence-retry     证据感知重检索
+v6.1.0-citation-repair    Claim 级引用审计 + 保守修复
+v6.3.0-citation-retry     引用感知重检索（当前版本）
 ```
 
-各版本可通过 tag 检出；v5 的逐阶段质量报告见
-`tests/evaluation/staged/`。v4 在 GraphRAG 路由子集上 Hit@5 0.8333，
-v5.3 在 118 条生成质量评测上综合分 0.8426（v4 为 0.8063）。
+各版本可通过 tag 检出；v5/v6 的逐阶段质量报告见
+`tests/evaluation/staged/`。v4 在 GraphRAG 路由子集上 Hit@5 0.8333；
+v5.3 在 118 条生成质量评测上综合分 0.8426（v4 为 0.8063）；
+v6.3 综合分 0.8535。v6.2 的 LLM citation verifier 因未带来稳定收益，
+未推送 tag，评测报告保留在 staged 目录。
 
 ---
 
-## 7. 当前限制
+## 8. 当前限制
 
 - `data/graphrag` 仍是 heuristic 图，LLM 全量图尚未构建；
 - graph_boost 对复杂对比题会偏向其中一侧，因此显式对比路由回 baseline；
@@ -641,7 +773,12 @@ v5.3 在 118 条生成质量评测上综合分 0.8426（v4 为 0.8063）。
 - v5.3 的 citation accuracy 比 v5.2 低 0.0424，重检索会改变引用分布；
 - LLM judge 为 0/1 打分，单条变化约 0.0085，118 条规模下仍有噪声；
 - v5.1 单独使用基本持平，critic 的价值主要来自 v5.2 的 selector 和
-  v5.3 的重检索。
+  v5.3 的重检索；
+- v6.1 的 citation repair 是规则驱动，跨语言改写和长段落 claim 仍可能误判；
+- v6.3 的 citation retry 触发率约 38.1%、采用率约 15.3%，会增加一次检索
+  + 生成调用；被采用的 18 条样本上 refusal 下降约 0.1111，仍需更多数据确认；
+- GraphRAG 路由暂不做 citation retry，避免图检索长尾卡住；
+- v6.2 的 LLM citation verifier 未达到稳定收益，已回退，不作为默认路径。
 
 后续优先事项：
 
@@ -650,11 +787,12 @@ v5.3 在 118 条生成质量评测上综合分 0.8426（v4 为 0.8063）。
 3. 继续降低 GraphRAG 查询延迟（当前 graph route 额外实体链接 + rerank）；
 4. 在 LLM 图上重新跑 qa_set_v2，确认对比题是否重新适合 graph 路由；
 5. 把 citation accuracy 加入 selector/retry 的显式优化目标；
-6. 为 retry 增加预算控制，只对高价值或高风险问题触发。
+6. 为 retry 增加预算控制，只对高价值或高风险问题触发；
+7. 为 citation repair 建立人工 claim-citation gold set，校准规则阈值。
 
 ---
 
-## 8. 依赖
+## 9. 依赖
 
 - Python 3.12，`uv`
 - `langchain-core` / `langchain-chroma` / `chromadb`
