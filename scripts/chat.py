@@ -47,6 +47,11 @@ def main() -> None:
         action="store_true",
         help="使用图实体扩展 hybrid 检索 query",
     )
+    parser.add_argument(
+        "--citation-repair",
+        action="store_true",
+        help="对最终答案执行 claim 级引用校验与修复",
+    )
     args = parser.parse_args() # 解析对象
 
     use_graphrag = (
@@ -62,6 +67,7 @@ def main() -> None:
         chain = build_rag_chain(
             use_graphrag=use_graphrag,
             graph_query_expansion=args.graph_query_expansion,
+            use_citation_repair=args.citation_repair,
         )
     except Exception as exc:
         print(f"初始化失败：{exc}", file=sys.stderr)

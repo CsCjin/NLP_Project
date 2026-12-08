@@ -19,4 +19,6 @@ def get_llm() -> BaseLanguageModel:
         model=os.getenv("DEEPSEEK_MODEL", "deepseek-chat"),
         api_key=api_key,
         temperature=0,
+        timeout=120,
+        max_retries=2,
     )

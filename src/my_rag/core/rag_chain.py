@@ -13,6 +13,7 @@ from my_rag.core.chunk_catalog import (
     build_chunk_catalog,
     content_hash,
 )
+from my_rag.core.citation_repair import CitationRepairer
 from my_rag.core.draft_critic import DraftCriticLoop
 from my_rag.core.document_graph import (
     DocumentGraph,
@@ -119,6 +120,7 @@ class RAGResponse:
     critic_fallback: bool = False
     retrieval_retry_used: bool = False
     retrieval_retry_query: str | None = None
+    citation_repair: dict | None = None
 
 
 def format_documents(documents: list[Document]) -> str:
@@ -164,6 +166,8 @@ class RAGChain:
         critic_trigger: str = "always",
         critic_selector: bool = False,
         use_retrieval_retry: bool = False,
+        use_citation_repair: bool = False,
+        citation_repair_max_edits: int = 8,
         embeddings: Any | None = None,
         catalog: ChunkCatalog | None = None,
         document_graph: DocumentGraph | None = None,
@@ -201,6 +205,7 @@ class RAGChain:
         self.graph_retriever = graph_retriever
         self.use_critic = use_critic
         self.use_retrieval_retry = use_retrieval_retry
+        self.use_citation_repair = use_citation_repair
         self.critic = (
             DraftCriticLoop(
                 llm,
@@ -209,6 +214,11 @@ class RAGChain:
                 use_selector=critic_selector,
             )
             if use_critic
+            else None
+        )
+        self.citation_repairer = (
+            CitationRepairer(max_edits=citation_repair_max_edits)
+            if use_citation_repair
             else None
         )
         if (
@@ -577,6 +587,17 @@ class RAGChain:
                 }
             )
 
+        citation_repair = None
+        if self.citation_repairer is not None:
+            repair_result = self.citation_repairer.repair(
+                question=question,
+                documents=context_documents,
+                answer=answer,
+                answer_language=answer_language,
+            )
+            answer = repair_result.answer
+            citation_repair = repair_result.to_dict()
+
         return RAGResponse(
             answer=answer,
             sources=context_documents,
@@ -595,6 +616,7 @@ class RAGChain:
             critic_fallback=critic_fallback,
             retrieval_retry_used=retrieval_retry_used,
             retrieval_retry_query=retrieval_retry_query,
+            citation_repair=citation_repair,
         )
 
 
@@ -618,6 +640,8 @@ def build_rag_chain(
     critic_trigger: str = "always",
     critic_selector: bool = False,
     use_retrieval_retry: bool = False,
+    use_citation_repair: bool = False,
+    citation_repair_max_edits: int = 8,
     embeddings: Any | None = None,
     catalog: ChunkCatalog | None = None,
     document_graph: DocumentGraph | None = None,
@@ -664,6 +688,8 @@ def build_rag_chain(
         critic_trigger=critic_trigger,
         critic_selector=critic_selector,
         use_retrieval_retry=use_retrieval_retry,
+        use_citation_repair=use_citation_repair,
+        citation_repair_max_edits=citation_repair_max_edits,
         embeddings=embeddings,
         catalog=catalog,
         document_graph=document_graph,

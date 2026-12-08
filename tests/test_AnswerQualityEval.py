@@ -240,6 +240,12 @@ def main() -> None:
         help="re-retrieve once using critic missing_evidence",
     )
     parser.add_argument(
+        "--citation-repair",
+        action="store_true",
+        help="audit and deterministically repair [S#] citations",
+    )
+    parser.add_argument("--citation-max-edits", type=int, default=8)
+    parser.add_argument(
         "--critic-trigger",
         choices=("always", "auto", "never"),
         default="always",
@@ -261,7 +267,10 @@ def main() -> None:
         for line in checkpoint_path.read_text(encoding="utf-8").splitlines():
             if not line.strip():
                 continue
-            record = json.loads(line)
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
             checkpoint[record["id"]] = record
 
     print("Loading RAG chain...", flush=True)
@@ -272,6 +281,8 @@ def main() -> None:
         critic_trigger=args.critic_trigger,
         critic_selector=args.critic_selector,
         use_retrieval_retry=args.retrieval_retry,
+        use_citation_repair=args.citation_repair,
+        citation_repair_max_edits=args.citation_max_edits,
         candidate_k=args.candidate_k,
         coarse_k=args.coarse_k,
         use_graph=args.use_structural_graph,
@@ -309,6 +320,7 @@ def main() -> None:
                 "critic_fallback": response.critic_fallback,
                 "retrieval_retry_used": response.retrieval_retry_used,
                 "retrieval_retry_query": response.retrieval_retry_query,
+                "citation_repair": response.citation_repair,
                 "retrieved_urls": [
                     document.metadata.get("url")
                     for document in (response.retrieval_sources or [])
@@ -344,6 +356,7 @@ def main() -> None:
                 "critic_fallback": None,
                 "retrieval_retry_used": False,
                 "retrieval_retry_query": None,
+                "citation_repair": None,
                 "retrieved_urls": [],
                 "context_urls": [],
                 "context": "",
@@ -352,6 +365,9 @@ def main() -> None:
                 "judge_error": str(exc),
             }
         generated.append(record)
+        checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+        with checkpoint_path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
         print(
             f"[{index}/{len(cases)}] {case['id']} route={record['route']}",
             flush=True,
@@ -428,6 +444,8 @@ def main() -> None:
             "critic_trigger": args.critic_trigger,
             "critic_selector": args.critic_selector,
             "retrieval_retry": args.retrieval_retry,
+            "citation_repair": args.citation_repair,
+            "citation_max_edits": args.citation_max_edits,
             "use_critic": args.mode == "current",
             "candidate_k": args.candidate_k,
             "coarse_k": args.coarse_k,
