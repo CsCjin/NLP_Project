@@ -246,6 +246,11 @@ def main() -> None:
     )
     parser.add_argument("--citation-max-edits", type=int, default=8)
     parser.add_argument(
+        "--citation-retry",
+        action="store_true",
+        help="re-retrieve once when citation repair finds unsupported claims",
+    )
+    parser.add_argument(
         "--critic-trigger",
         choices=("always", "auto", "never"),
         default="always",
@@ -283,6 +288,7 @@ def main() -> None:
         use_retrieval_retry=args.retrieval_retry,
         use_citation_repair=args.citation_repair,
         citation_repair_max_edits=args.citation_max_edits,
+        use_citation_retry=args.citation_retry,
         candidate_k=args.candidate_k,
         coarse_k=args.coarse_k,
         use_graph=args.use_structural_graph,
@@ -292,9 +298,7 @@ def main() -> None:
     generated: list[dict[str, Any]] = []
     for index, case in enumerate(cases, start=1):
         existing = checkpoint.get(case["id"])
-        if existing and (
-            args.no_judge or existing.get("judge") is not None
-        ):
+        if existing:
             generated.append(existing)
             continue
         question = case.get("standalone_question") or case["question"]
@@ -321,6 +325,9 @@ def main() -> None:
                 "retrieval_retry_used": response.retrieval_retry_used,
                 "retrieval_retry_query": response.retrieval_retry_query,
                 "citation_repair": response.citation_repair,
+                "citation_retry_used": response.citation_retry_used,
+                "citation_retry_selected": response.citation_retry_selected,
+                "citation_retry_query": response.citation_retry_query,
                 "retrieved_urls": [
                     document.metadata.get("url")
                     for document in (response.retrieval_sources or [])
@@ -357,6 +364,9 @@ def main() -> None:
                 "retrieval_retry_used": False,
                 "retrieval_retry_query": None,
                 "citation_repair": None,
+                "citation_retry_used": False,
+                "citation_retry_selected": False,
+                "citation_retry_query": None,
                 "retrieved_urls": [],
                 "context_urls": [],
                 "context": "",
@@ -446,6 +456,7 @@ def main() -> None:
             "retrieval_retry": args.retrieval_retry,
             "citation_repair": args.citation_repair,
             "citation_max_edits": args.citation_max_edits,
+            "citation_retry": args.citation_retry,
             "use_critic": args.mode == "current",
             "candidate_k": args.candidate_k,
             "coarse_k": args.coarse_k,
@@ -514,6 +525,24 @@ def main() -> None:
             if generated
             else 0.0,
         },
+        "citation_retry": {
+            "used_rate": sum(
+                1
+                for record in generated
+                if record.get("citation_retry_used")
+            )
+            / len(generated)
+            if generated
+            else 0.0,
+            "selected_rate": sum(
+                1
+                for record in generated
+                if record.get("citation_retry_selected")
+            )
+            / len(generated)
+            if generated
+            else 0.0,
+        },
     }
     by_type: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for record in judged:
@@ -576,6 +605,12 @@ def main() -> None:
             "## Retrieval retry",
             "",
             f"- used_rate: {summary['retrieval']['used_rate']:.4f}",
+            "",
+            "## Citation retry",
+            "",
+            f"- used_rate: {summary['citation_retry']['used_rate']:.4f}",
+            f"- selected_rate: "
+            f"{summary['citation_retry']['selected_rate']:.4f}",
             "",
         ]
     )

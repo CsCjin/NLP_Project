@@ -121,6 +121,9 @@ class RAGResponse:
     retrieval_retry_used: bool = False
     retrieval_retry_query: str | None = None
     citation_repair: dict | None = None
+    citation_retry_used: bool = False
+    citation_retry_selected: bool = False
+    citation_retry_query: str | None = None
 
 
 def format_documents(documents: list[Document]) -> str:
@@ -143,6 +146,27 @@ def format_documents(documents: list[Document]) -> str:
         lines.append(f"内容: {document.page_content}")
         sections.append("\n".join(lines))
     return "\n\n".join(sections)
+
+
+def dedupe_documents(documents: list[Document]) -> list[Document]:
+    combined: list[Document] = []
+    seen: set[tuple[str, str]] = set()
+    for document in documents:
+        doc_id = str(
+            document.metadata.get("doc_id")
+            or document.metadata.get("url")
+            or document.metadata.get("source")
+        )
+        digest = str(
+            document.metadata.get("content_hash")
+            or content_hash(document.page_content)
+        )
+        key = (doc_id, digest)
+        if key in seen:
+            continue
+        seen.add(key)
+        combined.append(document)
+    return combined
 # 结构化检索到的文本，便于LLM理解
 
 class RAGChain:
@@ -168,6 +192,7 @@ class RAGChain:
         use_retrieval_retry: bool = False,
         use_citation_repair: bool = False,
         citation_repair_max_edits: int = 8,
+        use_citation_retry: bool = False,
         embeddings: Any | None = None,
         catalog: ChunkCatalog | None = None,
         document_graph: DocumentGraph | None = None,
@@ -206,6 +231,7 @@ class RAGChain:
         self.use_critic = use_critic
         self.use_retrieval_retry = use_retrieval_retry
         self.use_citation_repair = use_citation_repair
+        self.use_citation_retry = use_citation_retry
         self.critic = (
             DraftCriticLoop(
                 llm,
@@ -598,6 +624,74 @@ class RAGChain:
             answer = repair_result.answer
             citation_repair = repair_result.to_dict()
 
+        citation_retry_used = False
+        citation_retry_selected = False
+        citation_retry_query = None
+        if (
+            self.use_citation_retry
+            and self.citation_repairer is not None
+            and citation_repair is not None
+            and route != "graphrag"
+        ):
+            unsupported = citation_repair.get("unsupported_claims") or []
+            if unsupported:
+                terms = [str(text)[:180] for text in unsupported[:2]]
+                citation_retry_query = (
+                    question + " " + " ".join(terms)
+                ).strip()
+                try:
+                    extra_documents = self._retrieve(citation_retry_query)[0]
+                except Exception:
+                    extra_documents = []
+                if extra_documents:
+                    combined = dedupe_documents(
+                        [*context_documents, *extra_documents]
+                    )
+                    retry_documents = list(
+                        build_reranker(
+                            top_n=min(self.context_k, len(combined)),
+                            penalties=DEFAULT_DOC_TYPE_PENALTIES,
+                        ).compress_documents(combined, question)
+                    )
+                    retry_context = format_documents(retry_documents)
+                    retry_answer = self.answer_chain.invoke(
+                        {
+                            "context": retry_context,
+                            "question": question,
+                            "answer_language": answer_language,
+                        }
+                    )
+                    current_audit = self.citation_repairer.audit(
+                        question, context_documents, answer
+                    )
+                    retry_audit = self.citation_repairer.audit(
+                        question, retry_documents, retry_answer
+                    )
+                    current_f1 = current_audit.totals["citation_f1"]
+                    retry_f1 = retry_audit.totals["citation_f1"]
+                    current_unsupported = current_audit.totals[
+                        "unsupported_claim_rate"
+                    ]
+                    retry_unsupported = retry_audit.totals[
+                        "unsupported_claim_rate"
+                    ]
+                    if retry_f1 > current_f1 + 0.01 or (
+                        retry_f1 >= current_f1
+                        and retry_unsupported < current_unsupported
+                    ):
+                        context_documents = retry_documents
+                        answer = retry_answer
+                        repair_result = self.citation_repairer.repair(
+                            question=question,
+                            documents=context_documents,
+                            answer=answer,
+                            answer_language=answer_language,
+                        )
+                        answer = repair_result.answer
+                        citation_repair = repair_result.to_dict()
+                        citation_retry_selected = True
+                    citation_retry_used = True
+
         return RAGResponse(
             answer=answer,
             sources=context_documents,
@@ -617,6 +711,9 @@ class RAGChain:
             retrieval_retry_used=retrieval_retry_used,
             retrieval_retry_query=retrieval_retry_query,
             citation_repair=citation_repair,
+            citation_retry_used=citation_retry_used,
+            citation_retry_selected=citation_retry_selected,
+            citation_retry_query=citation_retry_query,
         )
 
 
@@ -642,6 +739,7 @@ def build_rag_chain(
     use_retrieval_retry: bool = False,
     use_citation_repair: bool = False,
     citation_repair_max_edits: int = 8,
+    use_citation_retry: bool = False,
     embeddings: Any | None = None,
     catalog: ChunkCatalog | None = None,
     document_graph: DocumentGraph | None = None,
@@ -690,6 +788,7 @@ def build_rag_chain(
         use_retrieval_retry=use_retrieval_retry,
         use_citation_repair=use_citation_repair,
         citation_repair_max_edits=citation_repair_max_edits,
+        use_citation_retry=use_citation_retry,
         embeddings=embeddings,
         catalog=catalog,
         document_graph=document_graph,
